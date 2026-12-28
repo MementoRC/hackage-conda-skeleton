@@ -33,7 +33,7 @@ def yq(value: str) -> str:
 
 def _env() -> Environment:
     # custom delimiters so recipe `${{ }}` and bash `${...}` pass through untouched
-    env = Environment(  # noqa: S701 - generating YAML/shell, not HTML
+    env = Environment(  # nosec B701 - generating YAML/shell, not HTML
         loader=FileSystemLoader(str(TEMPLATE_DIR)),
         variable_start_string="<<",
         variable_end_string=">>",
@@ -140,7 +140,8 @@ def vendored_system_libs(
         for d in vendored:
             named = pkg.lower() in d.lower() or (len(lib) > 2 and lib.lower() in d.lower())
             bundled_src = any(
-                path.startswith(d + "/") and cond and "bundled" in cond for path, cond in info.c_sources
+                path.startswith(d + "/") and cond and "bundled" in cond
+                for path, cond in info.c_sources
             )
             if (named or bundled_src) and (pkg, d) not in out:
                 out.append((pkg, d))
@@ -233,11 +234,10 @@ def render_package(
     if vendored:
         paths = [p for ps in vendored.values() for p in ps]
         vendored_comment = (
-            "TODO: vendored C code, review license_file and the license expression: " + ", ".join(paths)
+            "TODO: vendored C code, review license_file and the license expression: "
+            + ", ".join(paths)
         )
-    boot_used = sorted(
-        {d.name for d in info.deps if d.name.lower() in boot}, key=str.lower
-    )
+    boot_used = sorted({d.name for d in info.deps if d.name.lower() in boot}, key=str.lower)
     c_deps, unknown_c = _map_c_libs(info, c_libs)
     todo_comments += [f"TODO: map C dep {x}" for x in unknown_c]
     boot_comment = ""
@@ -342,10 +342,16 @@ def generate_from_hackage(
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
-    revision = int(ov["cabal_revision"]) if "cabal_revision" in ov else hackage.latest_revision(name, version)
+    revision = (
+        int(ov["cabal_revision"])
+        if "cabal_revision" in ov
+        else hackage.latest_revision(name, version)
+    )
     rev_sha = hackage.revision_sha256(name, version, revision) if revision else ""
     dep_versions = _resolve_dep_versions(info, ov, hackage)
-    files = render_package(info, version, sha256, revision, rev_sha, ov, dep_versions, vendored=vendored)
+    files = render_package(
+        info, version, sha256, revision, rev_sha, ov, dep_versions, vendored=vendored
+    )
     return info, files
 
 
