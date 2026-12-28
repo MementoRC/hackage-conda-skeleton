@@ -96,3 +96,7 @@ Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 All tests run offline (Hackage access is injected; fixtures are hand-written
 cabal files, not real Hackage content). `tests/fixtures/golden/hashable/`
 holds copies of the real hashable build.sh and recipe.yaml.
+
+## License
+
+MIT, see LICENSE.
