@@ -243,5 +243,7 @@ def parse_cabal(text: str) -> CabalInfo:
     info.pkgconfig = _unique(pc)
     info.extra_libraries = _unique(libs)
     # unconditional modules first so the stub import is the most reliable one
-    info.exposed_modules = [n for n, c in mods if c is None] + [n for n, c in mods if c is not None]
+    unconditional = [n for n, c in mods if c is None]
+    conditional = [n for n, c in mods if c is not None]
+    info.exposed_modules = unconditional + conditional
     return info

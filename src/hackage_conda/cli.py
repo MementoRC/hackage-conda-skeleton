@@ -24,7 +24,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("spec", help="Hackage package, optionally pinned: name or name==version")
     p.add_argument("-o", "--outdir", default=".", help="output directory (default: .)")
     p.add_argument("--overrides", help="per-package overrides YAML")
-    p.add_argument("--offline-cabal", help="use this .cabal file instead of fetching; hashes become placeholders")
+    p.add_argument(
+        "--offline-cabal",
+        help="use this .cabal file instead of fetching; hashes become placeholders",
+    )
     return p
 
 

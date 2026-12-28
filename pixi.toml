@@ -1,15 +1,49 @@
 [workspace]
 name = "hackage-conda-skeleton"
 channels = ["conda-forge"]
-platforms = ["linux-64"]
+platforms = ["linux-64", "osx-arm64", "osx-64"]
 
 [dependencies]
-python = ">=3.11"
+python = ">=3.11,<3.14"
 jinja2 = "*"
 pyyaml = "*"
 packaging = "*"
 pytest = "*"
 
+[pypi-dependencies]
+hackage-conda = { path = ".", editable = true }
+
 [tasks]
-gen = { cmd = "python -m hackage_conda", env = { PYTHONPATH = "." } }
-test = { cmd = "python -m pytest -q", env = { PYTHONPATH = "." } }
+gen = "python -m hackage_conda"
+test = "python -m pytest -q"
+
+[feature.ci.dependencies]
+ruff = "*"
+mypy = "*"
+types-pyyaml = "*"
+pytest = "*"
+pytest-cov = "*"
+bandit = "*"
+pip = "*"
+
+[feature.ci.tasks]
+lint = "ruff check src tests"
+format-check = "ruff format --check src tests"
+type-check = "mypy"
+security = "bandit -c pyproject.toml -r src"
+quality = { depends-on = ["lint", "format-check", "type-check"] }
+test = "pytest --cov --cov-report=term-missing"
+
+[feature.quality-ci.dependencies]
+python-build = "*"
+hatchling = "*"
+pip = "*"
+
+[feature.quality-ci.tasks]
+build = "python -m build --no-isolation"
+
+[environments]
+default = { solve-group = "default" }
+ci = { features = ["ci"] }
+quality-ci = { features = ["quality-ci"] }
+dev = { features = ["ci"] }
