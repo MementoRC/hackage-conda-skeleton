@@ -1,0 +1,187 @@
+schema_version: 1
+
+context:
+  name: <<pkg_name>>
+  version: "<<version>>"
+  hs_name: <<hs_name>>
+{% if cabal_revision %}
+  cabal_revision: <<cabal_revision>>
+{% endif %}
+  ghc_version: "<<ghc_version>>"
+{% for d in hs_deps %}
+  <<d.var>>: "<<d.version>>"
+{% endfor %}
+  # m2- prefix for msys2 tool packages on non-unix, plain conda-forge names on unix
+  m2: ${{ "m2-" if win else "" }}
+  # ghc abi dir name (only meaningful on unix)
+  hs_abi: ${{ ("aarch64" if aarch64 else "x86_64") ~ "-" ~ ("osx" if osx else "linux") ~ "-ghc-" ~ ghc_version }}
+
+package:
+  name: ${{ name }}
+  version: ${{ version }}
+
+source:
+{% if cabal_revision %}
+  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
+    sha256: <<sha256>><<sha_todo>>
+{% if patches %}
+    patches:
+{% for p in patches %}
+      - <<p>>
+{% endfor %}
+{% endif %}
+  # Hackage metadata revision (latest bounds); Stackage uses it too
+  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/revision/${{ cabal_revision }}.cabal
+    sha256: <<rev_sha256>><<sha_todo>>
+    file_name: ${{ hs_name }}-revision-${{ cabal_revision }}.cabal
+    target_directory: hackage-revision
+{% else %}
+  url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
+  sha256: <<sha256>><<sha_todo>>
+{% if patches %}
+  patches:
+{% for p in patches %}
+    - <<p>>
+{% endfor %}
+{% endif %}
+{% endif %}
+
+build:
+  number: 0
+{% if skip_non_unix %}
+  skip:
+    - win
+{% endif %}
+  dynamic_linking:
+    overlinking_behavior: error
+    # libHS*.so live in ghc's own lib dir (ghc is a run dep) and in lib/haskell/<abi>
+    rpaths:
+      - lib/
+      - lib/ghc-${{ ghc_version }}/lib/${{ hs_abi }}/
+      - lib/haskell/${{ hs_abi }}/
+  script:
+    file: build.sh
+    interpreter: bash
+    env:
+{% if cabal_revision %}
+      HS_NAME: ${{ hs_name }}
+      CABAL_REVISION: ${{ cabal_revision }}
+{% endif %}
+      HS_VERSION: ${{ version }}
+      HS_ABI: ${{ hs_abi }}
+
+requirements:
+  build:
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - ghc ==${{ ghc_version }}
+{% if pkgconf %}
+    - pkgconf
+{% endif %}
+    - ${{ m2 }}bash
+    - ${{ m2 }}coreutils
+    - ${{ m2 }}sed
+    - ${{ m2 }}grep
+    - if: win
+      then:
+        - m2-gawk
+  host:
+{% if boot_comment %}
+    # <<boot_comment>>
+{% endif %}
+{% for t in todo_comments %}
+    # <<t>>
+{% endfor %}
+{% if dropped_comment %}
+    # <<dropped_comment>>
+{% endif %}
+{% for c in c_deps %}
+    - <<c>>
+{% endfor %}
+{% for c in extra_host %}
+    - <<c>>
+{% endfor %}
+{% for d in hs_deps %}
+{% if d.sel %}
+    - if: <<d.sel>>
+      then:
+        - haskell-<<d.name>> ==${{ <<d.var>> }}
+{% else %}
+    - haskell-<<d.name>> ==${{ <<d.var>> }}
+{% endif %}
+{% endfor %}
+    - ghc ==${{ ghc_version }}
+  run:
+    # shared libHS*.so need ghc's runtime libs; swap for a runtime-only ghc output once it exists (exact ghc pin/run_exports pending board design)
+{% for c in c_deps %}
+    - <<c>>
+{% endfor %}
+{% for c in extra_run %}
+    - <<c>>
+{% endfor %}
+{% for d in hs_deps %}
+{% if d.sel %}
+    - if: <<d.sel>>
+      then:
+        - haskell-<<d.name>> ==${{ <<d.var>> }}
+{% else %}
+    - haskell-<<d.name>> ==${{ <<d.var>> }}
+{% endif %}
+{% endfor %}
+    - ghc ==${{ ghc_version }}
+
+tests:
+  - package_contents:
+      files:
+        - if: unix
+          then:
+            - lib/haskell/package.conf.d/<<hs_name>>-<<version>>.conf
+          else:
+            - Library/lib/haskell/package.conf.d/<<hs_name>>-<<version>>.conf
+  - requirements:
+      run:
+        - ghc ==${{ ghc_version }}
+        - if: win
+          then:
+            - ${{ m2 }}bash
+            - ${{ m2 }}coreutils
+            - ${{ m2 }}grep
+    files:
+      recipe:
+        - testing/Main.hs
+        - testing/<<test_file>>
+    script:
+      file: testing/<<test_file>>
+      interpreter: bash
+      env:
+        PREFIX_SUBDIR: ${{ '/Library' if win else '' }}
+        IS_UNIX: ${{ 1 if unix else 0 }}
+        # non-unix: ghc windres wrapper mangles manifest paths
+        GHC_EXE_OPTS: ${{ '-fno-embed-manifest' if win else '' }}
+
+about:
+  homepage: <<homepage|yq>>
+  repository: <<repository|yq>>
+{% if vendored_comment %}
+  # <<vendored_comment>>
+{% endif %}
+  license: <<license|yq>>
+{% if license_files|length == 1 %}
+  license_file: <<license_files[0]|yq>>
+{% else %}
+  license_file:
+{% for l in license_files %}
+    - <<l|yq>>
+{% endfor %}
+{% endif %}
+  summary: <<summary|yq>>
+  description: |
+{% for l in description_lines %}
+    <<l>>
+{% endfor %}
+
+extra:
+  recipe-maintainers:
+{% for m in maintainers %}
+    - <<m>>
+{% endfor %}

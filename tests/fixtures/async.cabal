@@ -1,0 +1,22 @@
+cabal-version:       >=1.10
+name:                async
+version:             2.2.6
+-- hand-written test fixture, not the real Hackage file
+synopsis:            Run IO operations asynchronously and wait for their results
+description:
+  This package provides a higher-level interface over threads.
+license:             BSD3
+license-file:        LICENSE
+homepage:            https://github.com/simonmar/async
+
+source-repository head
+    type: git
+    location: git://github.com/simonmar/async.git
+
+library
+    default-language:    Haskell2010
+    exposed-modules:     Control.Concurrent.Async
+    build-depends:       base     >= 4.3     && < 4.22,
+                         unordered-containers >= 0.2.21 && < 0.3,
+                         hashable >= 1.1.2.0 && < 1.6,
+                         stm      >= 2.2     && < 2.6

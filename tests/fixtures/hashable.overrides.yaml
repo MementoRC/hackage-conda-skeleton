@@ -1,0 +1,20 @@
+flags:
+  - -f-arch-native
+  - -f-random-initial-seed
+flags_comment: flags pinned off explicitly (both are manual, default off) so builds stay portable
+license: BSD-3-Clause AND BSD-2-Clause
+license_file:
+  - LICENSE
+  - xxHash-0.8.3/xxhash.h
+description: |
+  Haskell library providing a class for types that can be converted to
+  a hash value, with instances for common types. Bundles xxHash
+  (BSD-2-Clause) for its hashing primitives.
+test:
+  packages: [hashable, os-string, text]
+  expected_output:
+    - int-stable=True
+    - string-differs=True
+    - text-differs=True
+    - osstring-stable=True
+    - ok

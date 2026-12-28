@@ -1,0 +1,370 @@
+"""Render a haskell-<name> conda-forge v1 recipe from parsed cabal data."""
+
+from __future__ import annotations
+
+import json
+import re
+import textwrap
+import unicodedata
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from . import mapping
+from .cabal import CabalInfo, Dep, parse_cabal
+from .conditions import OSES, CondError, condition_oses, os_selector
+from .hackage import Hackage
+
+GHC_VERSION = "9.10.3"
+TEMPLATE_DIR = Path(__file__).parent / "templates"
+PLACEHOLDER_SHA = "0" * 64
+SHA_TODO = "  # TODO: fill in sha256"
+
+_PLAIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _./(),+-]*$")
+_URL_RE = re.compile(r"^https?://[^\s#]+$")
+
+
+def yq(value: str) -> str:
+    """YAML scalar: plain when obviously safe, else double-quoted."""
+    if (_PLAIN_RE.match(value) or _URL_RE.match(value)) and not value.endswith(" "):
+        return value
+    return json.dumps(value)
+
+
+def _env() -> Environment:
+    # custom delimiters so recipe `${{ }}` and bash `${...}` pass through untouched
+    env = Environment(  # noqa: S701 - generating YAML/shell, not HTML
+        loader=FileSystemLoader(str(TEMPLATE_DIR)),
+        variable_start_string="<<",
+        variable_end_string=">>",
+        comment_start_string="<#",
+        comment_end_string="#>",
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=True,
+        undefined=StrictUndefined,
+        autoescape=False,
+    )
+    env.filters["yq"] = yq
+    return env
+
+
+def _ascii(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+
+
+def join_and(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _sq(text: str) -> str:
+    return text.replace("'", "'\\''")
+
+
+def dep_var(name: str) -> str:
+    return name.replace("-", "_") + "_version"
+
+
+def dep_oses(dep: Dep, flags: dict[str, bool]) -> frozenset[str] | None:
+    """OSes a dep applies to; None when its condition cannot be evaluated."""
+    if dep.condition is None:
+        return frozenset(OSES)
+    try:
+        return condition_oses(dep.condition, flags)
+    except CondError:
+        return None
+
+
+def hs_dependencies(
+    info: CabalInfo, ov: dict, boot: set[str] | None = None, flags: dict[str, bool] | None = None
+) -> list[Dep]:
+    """Non-boot haskell dependencies, i.e. the ones that become haskell-<dep> packages.
+
+    With `flags`, deps whose condition is false on every platform are left out.
+    """
+    boot = mapping.load_boot_packages() if boot is None else boot
+    drop = {d.lower() for d in ov.get("drop_deps", [])}
+    deps = [d for d in info.deps if d.name.lower() not in boot and d.name.lower() not in drop]
+    if flags is not None:
+        deps = [d for d in deps if dep_oses(d, flags) != frozenset()]
+    return deps
+
+
+_FLAG_OVERRIDE_RE = re.compile(r"^-f\s*([+-]?)([A-Za-z0-9_-]+)$")
+_HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
+
+
+def https_github(url: str) -> str:
+    return _HTTP_GITHUB_RE.sub(r"https://\1", url)
+
+
+def resolve_flags(info: CabalInfo, ov: dict, c_libs: dict) -> dict[str, bool]:
+    """Cabal defaults, then the system-C-lib rule, then override flags."""
+    vals = {f.name: f.default for f in info.flags}
+    mapped = any(c_libs.get(lib) for lib in info.pkgconfig + info.extra_libraries)
+    if "pkg-config" in vals and mapped:
+        for name in vals:
+            if name == "pkg-config":
+                vals[name] = True
+            elif name.startswith("bundled-c-"):
+                vals[name] = False
+    for raw in ov.get("flags", []):
+        m = _FLAG_OVERRIDE_RE.match(raw.strip())
+        if m and m.group(2) in vals:
+            vals[m.group(2)] = m.group(1) != "-"
+    return vals
+
+
+def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
+    """`-f` arguments: the override list verbatim, else every manual flag and any flag moved off its default."""
+    if "flags" in ov:
+        return list(ov["flags"])
+    out: list[str] = []
+    for f in info.flags:
+        if f.manual or vals[f.name] != f.default:
+            out.append(f"-f {f.name}" if vals[f.name] else f"-f-{f.name}")
+    return out
+
+
+def vendored_system_libs(
+    info: CabalInfo, c_libs: dict, vendored: dict[str, list[str]]
+) -> list[tuple[str, str]]:
+    """(conda package, dir) for vendored dirs that bundle a C lib we take from conda instead."""
+    out: list[tuple[str, str]] = []
+    for lib in info.pkgconfig + info.extra_libraries:
+        pkg = c_libs.get(lib)
+        if not pkg:
+            continue
+        for d in vendored:
+            named = pkg.lower() in d.lower() or (len(lib) > 2 and lib.lower() in d.lower())
+            bundled_src = any(
+                path.startswith(d + "/") and cond and "bundled" in cond for path, cond in info.c_sources
+            )
+            if (named or bundled_src) and (pkg, d) not in out:
+                out.append((pkg, d))
+    return out
+
+
+def _map_c_libs(info: CabalInfo, c_libs: dict) -> tuple[list[str], list[str]]:
+    mapped: list[str] = []
+    unknown: list[str] = []
+    for lib in info.pkgconfig + info.extra_libraries:
+        if lib in c_libs:
+            pkg = c_libs[lib]
+            if pkg and pkg not in mapped:
+                mapped.append(pkg)
+        elif lib not in unknown:
+            unknown.append(lib)
+    return mapped, unknown
+
+
+def _description_lines(info: CabalInfo, ov: dict) -> list[str]:
+    if "description" in ov:
+        return [ln for ln in ov["description"].splitlines() if ln.strip()]
+    text = _ascii(info.description).strip()
+    if not text:
+        return [f"TODO: describe {info.name}"]
+    return textwrap.wrap(text, width=72)
+
+
+def render_package(
+    info: CabalInfo,
+    version: str,
+    sha256: str,
+    revision: int,
+    rev_sha256: str,
+    ov: dict,
+    dep_versions: dict[str, str] | None = None,
+    placeholder_hashes: bool = False,
+    boot: set[str] | None = None,
+    c_libs: dict | None = None,
+    vendored: dict[str, list[str]] | None = None,
+) -> dict[str, str]:
+    """Return {relative path: file text} for one recipe directory."""
+    boot = mapping.load_boot_packages() if boot is None else boot
+    c_libs = mapping.load_c_libs() if c_libs is None else c_libs
+    dep_versions = dep_versions or {}
+    vendored = vendored or {}
+    flag_vals = resolve_flags(info, ov, c_libs)
+    hs_name = info.name
+    under = hs_name.replace("-", "_")
+    test_file = f"test_{under}.sh"
+    test = ov.get("test", {})
+
+    pinned = ov.get("dep_versions", {})
+    kept = hs_dependencies(info, ov, boot, flag_vals)
+    dropped = [d.name for d in hs_dependencies(info, ov, boot) if d not in kept]
+    hs_deps = []
+    todo_comments = []
+    for d in kept:
+        oses = dep_oses(d, flag_vals)
+        selector = ""
+        if oses is None:
+            todo_comments.append(
+                f"TODO: conditional dep {d.name} (if {d.condition}); check whether it applies"
+            )
+        elif oses != frozenset(OSES):
+            selector = os_selector(oses)
+        hs_deps.append(
+            {
+                "name": d.name.lower(),
+                "var": dep_var(d.name.lower()),
+                "version": pinned.get(d.name, dep_versions.get(d.name, "TODO")),
+                "sel": selector,
+            }
+        )
+    dropped_comment = (
+        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms with the resolved flags"
+        if dropped
+        else ""
+    )
+    flags = flag_args(info, ov, flag_vals)
+    flags_comment = ov.get("flags_comment", "")
+    if flags and "flags" not in ov and not flags_comment:
+        flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
+    vendored_libs = vendored_system_libs(info, c_libs, vendored)
+    auto_pre_build = "\n".join(
+        f"# vendored C {pkg} must not be used; rename so any accidental use fails\nmv {d} {d}.unused"
+        for pkg, d in vendored_libs
+    )
+    vendored_comment = ""
+    if vendored:
+        paths = [p for ps in vendored.values() for p in ps]
+        vendored_comment = (
+            "TODO: vendored C code, review license_file and the license expression: " + ", ".join(paths)
+        )
+    boot_used = sorted(
+        {d.name for d in info.deps if d.name.lower() in boot}, key=str.lower
+    )
+    c_deps, unknown_c = _map_c_libs(info, c_libs)
+    todo_comments += [f"TODO: map C dep {x}" for x in unknown_c]
+    boot_comment = ""
+    if boot_used and not c_deps and not unknown_c:
+        verb = "is a ghc boot package" if len(boot_used) == 1 else "are ghc boot packages"
+        boot_comment = f"{join_and(boot_used)} {verb}, no C library to link"
+
+    names = [f"haskell-{d['name']}" for d in hs_deps]
+    if len(names) == 1:
+        dep_comment_head = f"{names[0]} (host dep) registered its conf here;"
+    else:
+        dep_comment_head = f"{join_and(names)} (host deps) registered their confs here;"
+
+    stub_line = f"{hs_name}: import ok"
+    expected = list(test.get("expected_output", [stub_line]))
+    if "check_body" in test:
+        check_lines = ["  " + ln for ln in test["check_body"]]
+    else:
+        check_lines = [f"  grep -qx '{_sq(ln)}' \"$1\"" for ln in expected]
+        check_lines.append(f'  [[ "$(wc -l < "$1")" -eq {len(expected)} ]]')
+    packages = test.get("packages", [hs_name])
+    module = info.exposed_modules[0] if info.exposed_modules else "Prelude"
+
+    ctx = {
+        "pkg_name": f"haskell-{hs_name.lower()}",
+        "hs_name": hs_name,
+        "version": version,
+        "ghc_version": GHC_VERSION,
+        "sha256": PLACEHOLDER_SHA if placeholder_hashes else sha256,
+        "rev_sha256": PLACEHOLDER_SHA if placeholder_hashes else rev_sha256,
+        "sha_todo": SHA_TODO if placeholder_hashes else "",
+        "cabal_revision": revision,
+        "patches": ov.get("patches", []),
+        "skip_non_unix": bool(ov.get("skip_non_unix", False)),
+        "hs_deps": hs_deps,
+        "c_deps": c_deps,
+        "extra_host": ov.get("extra_host", []),
+        "extra_run": ov.get("extra_run", []),
+        "pkgconf": bool(info.pkgconfig) or bool(ov.get("pkgconf", False)),
+        "boot_comment": boot_comment,
+        "todo_comments": todo_comments,
+        "dep_comment_head": dep_comment_head,
+        "flags": flags,
+        "dropped_comment": dropped_comment,
+        "vendored_comment": vendored_comment,
+        "flags_comment": flags_comment,
+        "pre_build": ov.get("pre_build", "").rstrip("\n") or auto_pre_build,
+        "test_file": test_file,
+        "holds": join_and([hs_name] + [d["name"] for d in hs_deps]),
+        "check_lines": check_lines,
+        "pkg_flags": " ".join(f"-package {p}" for p in packages),
+        "module": module,
+        "stub_line": stub_line,
+        "homepage": https_github(
+            ov.get("homepage") or info.homepage or f"https://hackage.haskell.org/package/{hs_name}"
+        ),
+        "repository": https_github(
+            ov.get("repository")
+            or info.repository
+            or info.homepage
+            or f"https://hackage.haskell.org/package/{hs_name}"
+        ),
+        "license": ov.get("license") or info.license or "TODO",
+        "license_files": ov.get("license_file") or info.license_files or ["LICENSE"],
+        "summary": _ascii(ov.get("summary") or info.synopsis or "TODO"),
+        "description_lines": _description_lines(info, ov),
+        "maintainers": ov.get("maintainers", ["MementoRC"]),
+    }
+
+    env = _env()
+    main_hs = test.get("main_hs")
+    if main_hs is None:
+        main_hs = env.get_template("Main.hs.j2").render(ctx)
+    elif not main_hs.endswith("\n"):
+        main_hs += "\n"
+    return {
+        "recipe.yaml": env.get_template("recipe.yaml.j2").render(ctx),
+        "build.sh": env.get_template("build.sh.j2").render(ctx),
+        f"testing/{test_file}": env.get_template("test.sh.j2").render(ctx),
+        "testing/Main.hs": main_hs,
+    }
+
+
+def _resolve_dep_versions(info: CabalInfo, ov: dict, hackage: Hackage) -> dict[str, str]:
+    out: dict[str, str] = {}
+    flags = resolve_flags(info, ov, mapping.load_c_libs())
+    for d in hs_dependencies(info, ov, flags=flags):
+        if d.name in ov.get("dep_versions", {}):
+            continue
+        try:
+            out[d.name] = hackage.latest_version(d.name)
+        except (OSError, ValueError):
+            continue  # left as TODO in the recipe
+    return out
+
+
+def generate_from_hackage(
+    name: str, version: str | None, hackage: Hackage, ov: dict
+) -> tuple[CabalInfo, dict[str, str]]:
+    version = version or hackage.latest_version(name)
+    info = parse_cabal(hackage.cabal_text(name, version))
+    if not info.name:
+        info.name = name
+    sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
+    revision = int(ov["cabal_revision"]) if "cabal_revision" in ov else hackage.latest_revision(name, version)
+    rev_sha = hackage.revision_sha256(name, version, revision) if revision else ""
+    dep_versions = _resolve_dep_versions(info, ov, hackage)
+    files = render_package(info, version, sha256, revision, rev_sha, ov, dep_versions, vendored=vendored)
+    return info, files
+
+
+def generate_offline(
+    cabal_text: str, version: str | None, ov: dict
+) -> tuple[CabalInfo, dict[str, str]]:
+    info = parse_cabal(cabal_text)
+    version = version or info.version
+    revision = int(ov.get("cabal_revision", 0))
+    files = render_package(
+        info, version, PLACEHOLDER_SHA, revision, PLACEHOLDER_SHA, ov, placeholder_hashes=True
+    )
+    return info, files
+
+
+def write_files(outdir: str | Path, pkg_name: str, files: dict[str, str]) -> Path:
+    root = Path(outdir) / pkg_name
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+    return root

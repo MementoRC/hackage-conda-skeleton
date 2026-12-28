@@ -1,0 +1,12 @@
+# C library name (cabal pkgconfig-depends or extra-libraries) -> conda-forge package.
+# A null value marks a system library that needs no conda package.
+# Unlisted names produce a "TODO: map C dep" comment in the recipe.
+zlib: zlib
+z: zlib
+bz2: bzip2
+lzma: xz
+ffi: libffi
+m: null
+pthread: null
+dl: null
+rt: null

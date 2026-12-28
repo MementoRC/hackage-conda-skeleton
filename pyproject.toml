@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hackage-conda"
+version = "0.1.0"
+description = "Generate conda-forge v1 recipes (haskell-<name>) from Hackage packages"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["jinja2", "pyyaml", "packaging"]
+
+[project.scripts]
+hackage2conda = "hackage_conda.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hackage_conda"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

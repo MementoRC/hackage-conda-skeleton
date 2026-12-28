@@ -1,0 +1,247 @@
+"""Minimal .cabal parser: just the fields needed to draft a conda recipe.
+
+Not a full cabal grammar. It understands top-level fields, the main library
+stanza, common stanzas pulled in by `import:`, flag stanzas, the first
+source-repository, and `if`/`else` nesting (recorded as condition strings).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+_FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+_IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
+_ELSE_RE = re.compile(r"^else\b", re.IGNORECASE)
+_DEP_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::[A-Za-z0-9_-]+)?\s*(.*)$", re.DOTALL)
+_PKGCONFIG_RE = re.compile(r"^([^\s<>=^,]+)")
+
+_LICENSES = {
+    "BSD3": "BSD-3-Clause",
+    "BSD2": "BSD-2-Clause",
+    "GPL-2": "GPL-2.0-only",
+    "GPL-3": "GPL-3.0-only",
+    "LGPL-2.1": "LGPL-2.1-only",
+    "LGPL-3": "LGPL-3.0-only",
+    "PublicDomain": "LicenseRef-PublicDomain",
+    "AllRightsReserved": "LicenseRef-AllRightsReserved",
+}
+
+
+@dataclass
+class Dep:
+    name: str
+    constraint: str = ""
+    condition: str | None = None
+
+
+@dataclass
+class Flag:
+    name: str
+    default: bool = True
+    manual: bool = False
+
+
+@dataclass
+class CabalInfo:
+    name: str = ""
+    version: str = ""
+    synopsis: str = ""
+    description: str = ""
+    license: str = ""
+    license_files: list[str] = field(default_factory=list)
+    homepage: str = ""
+    repository: str = ""
+    deps: list[Dep] = field(default_factory=list)
+    pkgconfig: list[str] = field(default_factory=list)
+    extra_libraries: list[str] = field(default_factory=list)
+    exposed_modules: list[str] = field(default_factory=list)
+    c_sources: list[tuple[str, str | None]] = field(default_factory=list)
+    flags: list[Flag] = field(default_factory=list)
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _blocks(text: str) -> list[tuple[str, list[str]]]:
+    """Split into (header line, indented body lines) blocks at indent 0."""
+    blocks: list[tuple[str, list[str]]] = []
+    for raw in text.expandtabs(8).splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        if _indent(raw) == 0:
+            blocks.append((stripped, []))
+        elif blocks:
+            blocks[-1][1].append(raw)
+    return blocks
+
+
+def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Fields of a stanza body as (key, value, conditions)."""
+    out: list[tuple[str, str, tuple[str, ...]]] = []
+    stack: list[tuple[int, str]] = []
+    popped: dict[int, str] = {}
+    cur: list = []  # [key, indent, parts, conds] or empty
+
+    def flush() -> None:
+        if cur:
+            out.append((cur[0], "\n".join(cur[2]).strip(), cur[3]))
+            cur.clear()
+
+    for raw in body:
+        ind = _indent(raw)
+        s = raw.strip()
+        if cur and ind > cur[1]:
+            cur[2].append(s)
+            continue
+        flush()
+        while stack and ind <= stack[-1][0]:
+            i, c = stack.pop()
+            popped[i] = c
+        m = _IF_RE.match(s)
+        if m:
+            stack.append((ind, m.group(1).strip()))
+            continue
+        if _ELSE_RE.match(s):
+            stack.append((ind, "not (" + popped.get(ind, "?") + ")"))
+            continue
+        m = _FIELD_RE.match(s)
+        if m:
+            parts = [m.group(2)] if m.group(2) else []
+            cur.extend([m.group(1).lower(), ind, parts, tuple(c for _, c in stack)])
+    flush()
+    return out
+
+
+def _expand(entries, commons):
+    out = []
+    for e in entries:
+        if e[0] == "import":
+            for n in re.split(r"[,\s]+", e[1]):
+                out.extend(commons.get(n, []))
+        else:
+            out.append(e)
+    return out
+
+
+def _split_commas(value: str) -> list[str]:
+    return [p.strip() for p in value.replace("\n", " ").split(",") if p.strip()]
+
+
+def _cond(conds: tuple[str, ...]) -> str | None:
+    return " && ".join(conds) if conds else None
+
+
+def _parse_deps(entries, self_name: str) -> list[Dep]:
+    found: dict[str, Dep] = {}
+    for key, value, conds in entries:
+        if key != "build-depends":
+            continue
+        for item in _split_commas(value):
+            m = _DEP_RE.match(item)
+            if not m or m.group(1) == self_name:
+                continue
+            name = m.group(1)
+            cond = _cond(conds)
+            if name not in found:
+                found[name] = Dep(name, m.group(2).strip(), cond)
+            elif cond is None:
+                found[name].condition = None
+            elif found[name].condition is not None and found[name].condition != cond:
+                found[name].condition = f"({found[name].condition}) || ({cond})"
+    return list(found.values())
+
+
+def _unique(items: list[str]) -> list[str]:
+    seen: list[str] = []
+    for i in items:
+        if i not in seen:
+            seen.append(i)
+    return seen
+
+
+def normalise_repo(url: str) -> str:
+    url = url.strip()
+    if url.startswith("git://"):
+        url = "https://" + url[len("git://") :]
+    if url.endswith(".git"):
+        url = url[: -len(".git")]
+    return url.rstrip("/")
+
+
+def parse_cabal(text: str) -> CabalInfo:
+    fields: dict[str, list[str]] = {}
+    commons: dict[str, list] = {}
+    library: list = []
+    info = CabalInfo()
+    for header, body in _blocks(text):
+        m = _FIELD_RE.match(header)
+        if m:
+            key = m.group(1).lower()
+            if key not in fields:
+                parts = [m.group(2)] if m.group(2) else []
+                fields[key] = parts + [line.strip() for line in body]
+            continue
+        words = header.split()
+        kind = words[0].lower()
+        if kind == "common" and len(words) > 1:
+            commons[words[1]] = _entries(body)
+        elif kind == "library" and len(words) == 1:
+            library = _entries(body)
+        elif kind == "flag" and len(words) > 1:
+            ent = {k: v for k, v, _ in _entries(body)}
+            info.flags.append(
+                Flag(
+                    words[1],
+                    default=ent.get("default", "true").strip().lower() == "true",
+                    manual=ent.get("manual", "false").strip().lower() == "true",
+                )
+            )
+        elif kind == "source-repository" and not info.repository:
+            for k, v, _ in _entries(body):
+                if k == "location":
+                    info.repository = normalise_repo(v)
+                    break
+
+    def one(key: str) -> str:
+        return " ".join(fields.get(key, [])).strip()
+
+    info.name = one("name")
+    info.version = one("version")
+    info.synopsis = one("synopsis")
+    desc: list[str] = []
+    for part in fields.get("description", []):
+        if part.strip() == ".":
+            break
+        desc.append(part.strip())
+    info.description = " ".join(desc).strip()
+    lic = one("license")
+    info.license = _LICENSES.get(lic, lic)
+    files = fields.get("license-file", []) + fields.get("license-files", [])
+    info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
+    info.homepage = one("homepage")
+
+    entries = _expand(library, commons)
+    info.deps = _parse_deps(entries, info.name)
+    pc: list[str] = []
+    libs: list[str] = []
+    mods: list[tuple[str, str | None]] = []
+    for key, value, conds in entries:
+        if key == "pkgconfig-depends":
+            for item in _split_commas(value):
+                pm = _PKGCONFIG_RE.match(item)
+                if pm:
+                    pc.append(pm.group(1))
+        elif key == "extra-libraries":
+            libs.extend(x for x in re.split(r"[,\s]+", value) if x)
+        elif key == "c-sources":
+            info.c_sources.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
+        elif key == "exposed-modules":
+            mods.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
+    info.pkgconfig = _unique(pc)
+    info.extra_libraries = _unique(libs)
+    # unconditional modules first so the stub import is the most reliable one
+    info.exposed_modules = [n for n, c in mods if c is None] + [n for n, c in mods if c is not None]
+    return info

@@ -1,0 +1,9 @@
+flags:
+  - -f pkg-config
+  - -f -bundled-c-zlib
+pre_build: |
+  # vendored C zlib must not be used; rename so any accidental use fails
+  mv cbits cbits.unused
+test:
+  expected_output:
+    - roundtrip ok

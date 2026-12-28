@@ -1,0 +1,44 @@
+cabal-version:   >= 1.10
+name:            zlib
+version:         0.6.3.0
+-- hand-written test fixture, not the real Hackage file
+synopsis:        Compression and decompression in the gzip and zlib formats
+description:     Compression and decompression in the gzip and zlib formats.
+license:         BSD3
+license-file:    LICENSE
+homepage:        https://github.com/haskell/zlib
+
+source-repository head
+  type: git
+  location: https://github.com/haskell/zlib.git
+
+flag non-blocking-ffi
+  default: False
+  manual: True
+
+flag pkg-config
+  default: False
+  manual: True
+
+flag bundled-c-zlib
+  default: False
+  manual: True
+
+library
+  exposed-modules: Codec.Compression.GZip, Codec.Compression.Zlib
+  build-depends:   base >= 4 && < 4.21, bytestring >= 0.9 && < 0.13
+  default-language: Haskell2010
+
+  if flag(non-blocking-ffi)
+    cpp-options: -DNON_BLOCKING_FFI
+
+  if flag(pkg-config)
+    -- NB: pkg-config is available on windows as well when using msys2
+    pkgconfig-depends: zlib
+  else
+    if os(windows) && !flag(bundled-c-zlib)
+      build-depends: unknown-win-helper
+    if !flag(bundled-c-zlib)
+      extra-libraries: z
+    else
+      c-sources: cbits/crc32.c

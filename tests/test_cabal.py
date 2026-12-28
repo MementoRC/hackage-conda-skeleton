@@ -1,0 +1,67 @@
+from pathlib import Path
+
+from hackage_conda.cabal import normalise_repo, parse_cabal
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def _deps(info):
+    return {d.name: d for d in info.deps}
+
+
+def test_hashable_fields():
+    info = parse_cabal((FIX / "hashable.cabal").read_text())
+    assert info.name == "hashable"
+    assert info.version == "1.5.1.0"
+    assert info.synopsis == "A class for types that can be converted to a hash value"
+    assert info.license == "BSD-3-Clause"
+    assert info.license_files == ["LICENSE"]
+    assert info.homepage == "https://github.com/haskell-unordered-containers/hashable"
+    assert info.repository == "https://github.com/haskell-unordered-containers/hashable"
+    assert info.exposed_modules[0] == "Data.Hashable"
+    assert info.description.endswith("converted to a hash value.")
+    assert "Second paragraph" not in info.description
+
+
+def test_hashable_deps_leading_commas_common_and_conditional():
+    info = parse_cabal((FIX / "hashable.cabal").read_text())
+    deps = _deps(info)
+    # base and deepseq come from the imported common stanza
+    assert set(deps) == {
+        "base", "deepseq", "bytestring", "containers", "filepath",
+        "ghc-prim", "os-string", "text", "ghc-bignum",
+    }  # fmt: skip
+    assert deps["text"].constraint.startswith(">=1.2.3.0")
+    assert deps["text"].condition is None
+    assert deps["ghc-bignum"].condition == "impl(ghc >=9.0)"
+
+
+def test_flags():
+    info = parse_cabal((FIX / "hashable.cabal").read_text())
+    flags = {f.name: f for f in info.flags}
+    assert set(flags) == {"arch-native", "random-initial-seed"}
+    assert flags["arch-native"].manual is True
+    assert flags["arch-native"].default is False
+
+
+def test_async_commas_and_license_mapping():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    assert [d.name for d in info.deps] == ["base", "unordered-containers", "hashable", "stm"]
+    assert info.license == "BSD-3-Clause"
+    assert info.repository == "https://github.com/simonmar/async"
+
+
+def test_zlib_pkgconfig_extra_libs_and_nested_conditions():
+    info = parse_cabal((FIX / "zlib.cabal").read_text())
+    assert info.pkgconfig == ["zlib"]
+    assert info.extra_libraries == ["z"]
+    assert info.exposed_modules == ["Codec.Compression.GZip", "Codec.Compression.Zlib"]
+    helper = _deps(info)["unknown-win-helper"]
+    assert helper.condition is not None
+    assert "os(windows)" in helper.condition
+    assert "not (flag(pkg-config))" in helper.condition
+
+
+def test_normalise_repo():
+    assert normalise_repo("git://github.com/a/b.git") == "https://github.com/a/b"
+    assert normalise_repo("https://github.com/a/b/") == "https://github.com/a/b"
