@@ -31,8 +31,14 @@ lint = "ruff check src tests"
 format-check = "ruff format --check src tests"
 type-check = "mypy"
 security = "bandit -c pyproject.toml -r src"
-quality = { depends-on = ["lint", "format-check", "type-check"] }
+quality = { depends-on = ["lint", "format-check", "type-check", "security"] }
 test = "pytest --cov --cov-report=term-missing"
+
+[feature.py311.dependencies]
+python = "3.11.*"
+
+[feature.py312.dependencies]
+python = "3.12.*"
 
 [feature.quality-ci.dependencies]
 python-build = "*"
@@ -44,6 +50,8 @@ build = "python -m build --no-isolation"
 
 [environments]
 default = { solve-group = "default" }
-ci = { features = ["ci"] }
+py311 = { features = ["ci", "py311"], solve-group = "py311" }
+py312 = { features = ["ci", "py312"], solve-group = "py312" }
+ci = { features = ["ci", "py312"], solve-group = "py312" }
 quality-ci = { features = ["quality-ci"] }
 dev = { features = ["ci"] }

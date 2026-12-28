@@ -4,44 +4,55 @@ on:
     branches: [main, development]
   pull_request:
     branches: [main, development]
+permissions: {}
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   ci:
-    uses: Claire-s-Monster/ci-framework/.github/workflows/reusable-ci.yml@e4eb667206af98c5499c8adf2ba46d395220b0f9  # v2.9.1
+    uses: Claire-s-Monster/ci-framework/.github/workflows/reusable-ci.yml@62b87b25257e812c8ff2ce4487b63e23611db21f  # v5.7.0
     permissions:
       contents: read
-      id-token: write
       actions: read
-      security-events: write
+      security-events: write  # upload CodeQL/scorecard SARIF results
+      id-token: write  # scorecard publish_results (OIDC)
     with:
       pixi-environment: "ci"
-      python-versions: '["3.12"]'
+      python-versions: '["3.11", "3.12"]'
       os-matrix: '["ubuntu-latest"]'
       enable-performance: false
       enable-postgres: false
       editable-install: true
-    secrets: inherit
   branch-policy:
     name: "Branch Policy"
     runs-on: ubuntu-latest
+    permissions: {}
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     steps:
       - name: Check source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
         run: |
-          if [ "${{ github.head_ref }}" != "development" ]; then
-            echo "PRs to main must come from development (source: ${{ github.head_ref }})"
+          if [ "$HEAD_REF" != "development" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "PRs to main must come from development in this repository (source: $HEAD_REPO:$HEAD_REF)"
             exit 1
           fi
           echo "PR from development to main: allowed"
   ci-success:
     name: "CI Success"
     runs-on: ubuntu-latest
+    permissions: {}
     needs: [ci]
     if: always()
     steps:
       - name: Check CI status
+        env:
+          RESULT: ${{ needs.ci.result }}
         run: |
-          if [ "${{ needs.ci.result }}" != "success" ]; then
-            echo "CI failed: ${{ needs.ci.result }}"
+          if [ "$RESULT" != "success" ]; then
+            echo "CI failed: $RESULT"
             exit 1
           fi
           echo "CI passed"

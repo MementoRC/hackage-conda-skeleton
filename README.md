@@ -101,9 +101,14 @@ holds copies of the real hashable build.sh and recipe.yaml.
 
     pixi run -e ci quality     # ruff check, ruff format --check, mypy
     pixi run -e ci test        # pytest with coverage
+    pixi run -e py311 test     # tests on Python 3.11
+    pixi run -e py312 test     # tests on Python 3.12
+
+CI uses the ci-framework reusable workflow pinned at v5.7.0. It runs the
+test matrix in the `py311`/`py312` environments and quality checks in `ci`.
 
 Branch flow: `feat/*` -> `development` -> `main`, always via pull request.
-PRs to `main` must come from `development`.
+PRs to `main` must come from `development` in this repository (not a fork).
 
 ## License
 
