@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
 from hackage_conda.generate import render_package
@@ -51,7 +53,7 @@ def test_hashable_file_set():
 def test_hashable_test_script_expectations():
     sh = _hashable()["testing/test_hashable.sh"]
     assert "grep -qx 'int-stable=True' \"$1\"" in sh
-    assert '-eq 5 ]]' in sh
+    assert "-eq 5 ]]" in sh
     assert "-package hashable -package os-string -package text Main.hs" in sh
 
 
@@ -87,7 +89,8 @@ def test_zlib_build_sh_revision_prebuild_and_c_flags():
         "# vendored C zlib must not be used; rename so any accidental use fails\n"
         "mv cbits cbits.unused\n\nif [[ "
     )
-    assert "cp hackage-revision/${HS_NAME}-revision-${CABAL_REVISION}.cabal ${HS_NAME}.cabal\n" in sh
+    rev_cp = "cp hackage-revision/${HS_NAME}-revision-${CABAL_REVISION}.cabal"
+    assert rev_cp + " ${HS_NAME}.cabal\n" in sh
     assert (
         "  --package-db=clear --package-db=global \\\n"
         "  -f pkg-config -f -bundled-c-zlib \\\n"
@@ -109,7 +112,10 @@ def test_async_haskell_deps_in_host_and_run():
     assert recipe.count(dep_lines) == 2  # host and run
     assert "# base and stm are ghc boot packages, no C library to link" in recipe
     sh = files["build.sh"]
-    assert "# haskell-unordered-containers and haskell-hashable (host deps) registered their confs here;" in sh
+    assert (
+        "# haskell-unordered-containers and haskell-hashable (host deps) registered their confs here;"
+        in sh
+    )
     assert '--package-db=clear --package-db=global --package-db="${DB}" \\\n' in sh
     assert 'ghc-pkg recache --package-db="${DB}"\n' in sh
     test_sh = files["testing/test_async.sh"]
@@ -119,7 +125,9 @@ def test_async_haskell_deps_in_host_and_run():
 
 
 def test_unknown_c_lib_gets_todo_comment():
-    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n  extra-libraries: frobnicate, m\n")
+    info = parse_cabal(
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n  extra-libraries: frobnicate, m\n"
+    )
     recipe = render_package(info, "1", "d" * 64, 0, "", {})["recipe.yaml"]
     assert "# TODO: map C dep frobnicate" in recipe
     assert "TODO: map C dep m" not in recipe
@@ -134,11 +142,8 @@ def test_overrides_patches_skip_and_unknown_key(tmp_path):
     assert "    - libfoo\n" in recipe
     bad = tmp_path / "bad.yaml"
     bad.write_text("nonsense: 1\n")
-    try:
+    with pytest.raises(ValueError, match="unknown override keys"):
         load_overrides(bad)
-    except ValueError:
-        return
-    raise AssertionError("unknown override key accepted")
 
 
 def test_parse_spec():

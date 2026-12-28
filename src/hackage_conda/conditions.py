@@ -70,7 +70,9 @@ def _impl(arg: str) -> bool:
 
 
 class _Parser:
-    def __init__(self, toks: list[tuple[str, object]], flags: dict[str, bool], os_name: str, arch: str):
+    def __init__(
+        self, toks: list[tuple[str, object]], flags: dict[str, bool], os_name: str, arch: str
+    ):
         self.toks = toks
         self.flags = flags
         self.os_name = os_name
@@ -132,8 +134,10 @@ class _Parser:
                 raise CondError(f"unknown flag {arg}")
             return self.flags[arg]
         if kind == "os":
-            return arg == self.os_name or (self.os_name == "osx" and arg == "darwin") or (
-                self.os_name == "windows" and arg == "mingw32"
+            return (
+                arg == self.os_name
+                or (self.os_name == "osx" and arg == "darwin")
+                or (self.os_name == "windows" and arg == "mingw32")
             )
         if kind == "arch":
             return arg == self.arch

@@ -27,7 +27,7 @@ def test_latest_version_picks_highest_normal_version():
 
 def test_latest_version_empty_raises():
     fetch, _ = _fake({f"{BASE}/package/foo/preferred": b'{"normal-version": []}'})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no versions found"):
         Hackage(fetch).latest_version("foo")
 
 

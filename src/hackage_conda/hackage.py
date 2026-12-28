@@ -18,11 +18,13 @@ Fetch = Callable[[str, str | None], bytes]
 
 
 def http_get(url: str, accept: str | None = None) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"refusing non-https URL: {url!r}")
     headers = {"User-Agent": "hackage2conda"}
     if accept:
         headers["Accept"] = accept
-    req = urllib.request.Request(url, headers=headers)  # noqa: S310 - fixed https base
-    with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
+    req = urllib.request.Request(url, headers=headers)  # nosec B310 - https enforced above
+    with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         return resp.read()
 
 
@@ -114,7 +116,9 @@ class Hackage:
         url = f"{BASE}/package/{name}-{version}/{name}-{version}.tar.gz"
         return hashlib.sha256(self._fetch(url, None)).hexdigest()
 
-    def tarball_sha256_and_vendored(self, name: str, version: str) -> tuple[str, dict[str, list[str]]]:
+    def tarball_sha256_and_vendored(
+        self, name: str, version: str
+    ) -> tuple[str, dict[str, list[str]]]:
         """One download: sha256 plus vendored-code dirs found in the tarball (kept in memory)."""
         url = f"{BASE}/package/{name}-{version}/{name}-{version}.tar.gz"
         data = self._fetch(url, None)

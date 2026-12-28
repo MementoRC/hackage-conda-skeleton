@@ -80,7 +80,8 @@ def test_zlib_flags_auto_resolved():
     info = parse_cabal(ZLIB_NEW)
     vals = resolve_flags(info, {}, {"zlib": "zlib", "z": "zlib"})
     assert vals == {"pkg-config": True, "bundled-c-zlib": False, "non-blocking-ffi": False}
-    assert resolve_flags(info, {"flags": ["-f -pkg-config"]}, {"z": "zlib"})["pkg-config"] is False
+    forced = resolve_flags(info, {"flags": ["-f -pkg-config"]}, {"z": "zlib"})
+    assert forced["pkg-config"] is False
 
 
 def test_zlib_new_drops_clib_and_pins_manual_flags():
@@ -95,7 +96,8 @@ def test_zlib_new_drops_clib_and_pins_manual_flags():
         "  -f pkg-config -f-bundled-c-zlib -f-non-blocking-ffi \\\n"
     ) in sh
     assert "# manual cabal flags pinned explicitly" in sh
-    assert 'package-db="${DB}"' not in sh.split("./Setup configure")[1].split("--enable-library")[0]
+    configure_args = sh.split("./Setup configure")[1].split("--enable-library")[0]
+    assert 'package-db="${DB}"' not in configure_args
     assert "TODO: review cabal flag" not in sh
 
 
