@@ -18,11 +18,13 @@ Fetch = Callable[[str, str | None], bytes]
 
 
 def http_get(url: str, accept: str | None = None) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"refusing non-https URL: {url!r}")
     headers = {"User-Agent": "hackage2conda"}
     if accept:
         headers["Accept"] = accept
-    req = urllib.request.Request(url, headers=headers)  # nosec B310 - fixed https base
-    with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310
+    req = urllib.request.Request(url, headers=headers)  # nosec B310 - https enforced above
+    with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         return resp.read()
 
 
