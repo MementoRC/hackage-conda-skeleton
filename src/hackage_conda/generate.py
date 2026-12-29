@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
@@ -198,7 +199,7 @@ def render_package(
     info: CabalInfo,
     version: str,
     sha256: str,
-    revision: int,
+    revision: int | None,
     rev_sha256: str,
     ov: dict,
     dep_versions: dict[str, str] | None = None,
@@ -294,7 +295,7 @@ def render_package(
         "sha256": PLACEHOLDER_SHA if placeholder_hashes else sha256,
         "rev_sha256": PLACEHOLDER_SHA if placeholder_hashes else rev_sha256,
         "sha_todo": SHA_TODO if placeholder_hashes else "",
-        "cabal_revision": revision,
+        "cabal_revision": "unknown" if revision is None else revision,
         "patches": ov.get("patches", []),
         "skip_non_unix": bool(ov.get("skip_non_unix", False)),
         "hs_deps": hs_deps,
@@ -364,16 +365,18 @@ def generate_from_hackage(
     name: str, version: str | None, hackage: Hackage, ov: dict
 ) -> tuple[CabalInfo, dict[str, str]]:
     version = version or hackage.latest_version(name)
-    info = parse_cabal(hackage.cabal_text(name, version))
+    cabal_text = hackage.cabal_text(name, version)
+    info = parse_cabal(cabal_text)
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
-    revision = (
-        int(ov["cabal_revision"])
-        if "cabal_revision" in ov
-        else hackage.latest_revision(name, version)
-    )
-    rev_sha = hackage.revision_sha256(name, version, revision) if revision else ""
+    # revision number is only a recipe comment: a failed lookup must not abort generation
+    try:
+        revision: int | None = hackage.latest_revision(name, version)
+    except (OSError, ValueError):
+        revision = None
+    # hash the exact text parsed above so metadata and recipe hash cannot straddle a revision
+    rev_sha = hashlib.sha256(cabal_text.encode("utf-8")).hexdigest()
     dep_versions = _resolve_dep_versions(info, ov, hackage)
     files = render_package(
         info, version, sha256, revision, rev_sha, ov, dep_versions, vendored=vendored
@@ -386,17 +389,26 @@ def generate_offline(
 ) -> tuple[CabalInfo, dict[str, str]]:
     info = parse_cabal(cabal_text)
     version = version or info.version
-    revision = int(ov.get("cabal_revision", 0))
     files = render_package(
-        info, version, PLACEHOLDER_SHA, revision, PLACEHOLDER_SHA, ov, placeholder_hashes=True
+        info, version, PLACEHOLDER_SHA, None, PLACEHOLDER_SHA, ov, placeholder_hashes=True
     )
     return info, files
 
 
 def write_files(outdir: str | Path, pkg_name: str, files: dict[str, str]) -> Path:
     root = Path(outdir) / pkg_name
-    for rel, text in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode("utf-8"))
+    # stage every file first, then swap into place, so a failure leaves no mixed old/new set
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(text.encode("utf-8"))
+            staged.append((tmp, path))
+        for tmp, path in staged:
+            tmp.replace(path)
+    finally:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
     return root
