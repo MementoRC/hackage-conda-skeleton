@@ -4,7 +4,7 @@ import pytest
 
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
-from hackage_conda.generate import render_package
+from hackage_conda.generate import render_package, stub_modules
 from hackage_conda.overrides import load_overrides
 
 FIX = Path(__file__).parent / "fixtures"
@@ -60,11 +60,55 @@ def test_hashable_test_script_expectations():
 def test_stub_main_when_no_override():
     info = parse_cabal((FIX / "async.cabal").read_text())
     files = render_package(info, "2.2.6", "c" * 64, 0, "", {})
-    assert files["testing/Main.hs"].startswith("import Control.Concurrent.Async ()\n")
-    assert "async: import ok" in files["testing/Main.hs"]
-    assert "TODO" in files["testing/Main.hs"]
+    main_hs = files["testing/Main.hs"]
+    imports = [ln for ln in main_hs.splitlines() if ln.startswith("import ")]
+    assert imports
+    assert all(ln.startswith("import qualified ") and ln.endswith(" ()") for ln in imports)
+    assert imports[0] == "import qualified Control.Concurrent.Async ()"
+    assert not any("Internal" in ln for ln in imports)
+    assert 'main = putStrLn "async: import ok"' in main_hs
+    assert "TODO" not in main_hs
     assert "grep -qx 'async: import ok' \"$1\"" in files["testing/test_async.sh"]
     assert "-eq 1 ]]" in files["testing/test_async.sh"]
+
+
+def test_main_hs_override_emitted_verbatim():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    ov = {"test": {"main_hs": "main :: IO ()\nmain = pure ()"}}
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", ov)
+    assert files["testing/Main.hs"] == "main :: IO ()\nmain = pure ()\n"
+
+
+def test_stub_main_no_imports_when_no_public_module():
+    cabal = (
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n"
+        "  exposed-modules: Foo.Internal, Foo.Internal.Types\n"
+        "  if os(windows)\n    exposed-modules: Foo.Win\n"
+    )
+    info = parse_cabal(cabal)
+    main_hs = render_package(info, "1", "d" * 64, 0, "", {})["testing/Main.hs"]
+    # an explicit Prelude import would hide putStrLn
+    assert not [ln for ln in main_hs.splitlines() if ln.startswith("import ")]
+    assert "main = putStrLn" in main_hs
+
+
+def test_stub_modules_internal_is_exact_component():
+    cabal = (
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n"
+        "  exposed-modules: Foo.Internalized, MyNotInternal, Internal.Foo, Foo.Internal\n"
+    )
+    assert stub_modules(parse_cabal(cabal)) == ["Foo.Internalized", "MyNotInternal"]
+
+
+def test_common_stanza_import_keeps_condition():
+    cabal = (
+        "name: foo\nversion: 1\ncommon c\n  exposed-modules: Foo.Win\n"
+        "library\n  build-depends: base\n  exposed-modules: Foo\n"
+        "  if os(windows)\n    import: c\n"
+    )
+    info = parse_cabal(cabal)
+    assert info.unconditional_modules == ["Foo"]
+    assert "Foo.Win" in info.exposed_modules
 
 
 def test_zlib_c_dep_and_cabal_revision():
@@ -93,9 +137,10 @@ def test_zlib_build_sh_revision_prebuild_and_c_flags():
     assert rev_cp + " ${HS_NAME}.cabal\n" in sh
     assert (
         "  --package-db=clear --package-db=global \\\n"
-        "  -f pkg-config -f -bundled-c-zlib \\\n"
+        "  -f-non-blocking-ffi -f pkg-config -f-bundled-c-zlib \\\n"
         '  --extra-include-dirs="${PREFIX_ROOT}/include" \\\n'
     ) in sh
+    assert "-f-non-blocking-ffi" in sh
     assert "./Setup register --gen-pkg-config=zlib.conf\n" in sh
 
 

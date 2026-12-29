@@ -61,8 +61,9 @@ Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
   everywhere = dropped, partial = conda selector, unparseable = TODO in host.
   Patches (the generator
   lists patch paths but does not create patch files).
-- `testing/Main.hs`: the default is a stub that imports the first exposed
-  module and prints `<name>: import ok`. Replace it with a real exercise of
+- `testing/Main.hs`: the default is a stub that imports every unconditional
+  exposed module (skipping `Internal` ones; none are imported if no module
+  qualifies) and prints `<name>: import ok`. Replace it with a real exercise of
   the API and update the expected lines in the test script (or use
   `test.main_hs` / `test.expected_output`).
 - Non-unix: the generated build.sh and tests carry the non-unix branches

@@ -1,5 +1,6 @@
-import <<module>> ()
+{% for m in modules %}
+import qualified <<m>> ()
+{% endfor %}
 
--- TODO: exercise the package API; update the expected lines in <<test_file>> to match
 main :: IO ()
 main = putStrLn "<<stub_line>>"
