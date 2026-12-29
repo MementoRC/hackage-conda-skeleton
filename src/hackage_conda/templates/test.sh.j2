@@ -15,7 +15,15 @@ cp testing/Main.hs Main.hs
 
 grep -q '\${pkgroot}' "${DB}"/<<hs_name>>-*.conf
 {% for d in hs_deps %}
+{% if d.guard %}
+if <<d.guard>>; then
+  ls "${DB}"/<<d.name>>-*.conf
+fi
+{% elif d.sel %}
+# <<d.name>>: no safe bash guard for selector "<<d.sel>>", conf not checked
+{% else %}
 ls "${DB}"/<<d.name>>-*.conf
+{% endif %}
 {% endfor %}
 
 # no package.cache is shipped; recache in place (test prefix is throwaway) so ${pkgroot} resolves to the installed dir

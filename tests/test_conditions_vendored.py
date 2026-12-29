@@ -108,7 +108,11 @@ def test_conditional_dep_kept_with_selector_when_partial():
         "  if flag(mystery)\n    build-depends: other\n"
     )
     info = parse_cabal(cabal)
-    recipe = render_package(info, "1", "d" * 64, 0, "", {})["recipe.yaml"]
+    files = render_package(info, "1", "d" * 64, 0, "", {})
+    recipe = files["recipe.yaml"]
+    test_sh = files["testing/test_foo.sh"]
+    assert 'if [[ "${IS_UNIX}" != 1 ]]; then\n  ls "${DB}"/win-helper-*.conf\nfi\n' in test_sh
+    assert '\nls "${DB}"/other-*.conf\n' in test_sh
     assert "    - if: win\n      then:\n        - haskell-win-helper ==" in recipe
     assert "# TODO: conditional dep other (if flag(mystery))" in recipe
     assert "    - haskell-other ==" in recipe

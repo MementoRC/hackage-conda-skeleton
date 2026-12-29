@@ -58,6 +58,7 @@ class CabalInfo:
     exposed_modules: list[str] = field(default_factory=list)
     c_sources: list[tuple[str, str | None]] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
+    unconditional_modules: list[str] = field(default_factory=list)
 
 
 def _indent(line: str) -> int:
@@ -120,7 +121,7 @@ def _expand(entries, commons):
     for e in entries:
         if e[0] == "import":
             for n in re.split(r"[,\s]+", e[1]):
-                out.extend(commons.get(n, []))
+                out.extend((k, v, e[2] + c) for k, v, c in commons.get(n, []))
         else:
             out.append(e)
     return out
@@ -246,4 +247,5 @@ def parse_cabal(text: str) -> CabalInfo:
     unconditional = [n for n, c in mods if c is None]
     conditional = [n for n, c in mods if c is not None]
     info.exposed_modules = unconditional + conditional
+    info.unconditional_modules = unconditional
     return info
