@@ -178,11 +178,11 @@ def sel_guard(sel: str) -> str:
 
 
 def stub_modules(info: CabalInfo) -> list[str]:
-    """Unconditional, non-internal exposed modules for the default Main.hs; Prelude if none."""
-    mods = [
-        m for m in info.unconditional_modules if ".Internal" not in m and not m.endswith("Internal")
-    ]
-    return mods or ["Prelude"]
+    """Unconditional exposed modules without an `Internal` path component.
+
+    Empty when none: Main.hs then relies on the implicit Prelude import.
+    """
+    return [m for m in info.unconditional_modules if "Internal" not in m.split(".")]
 
 
 def _description_lines(info: CabalInfo, ov: dict) -> list[str]:

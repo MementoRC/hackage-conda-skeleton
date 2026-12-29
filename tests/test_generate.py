@@ -4,7 +4,7 @@ import pytest
 
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
-from hackage_conda.generate import render_package
+from hackage_conda.generate import render_package, stub_modules
 from hackage_conda.overrides import load_overrides
 
 FIX = Path(__file__).parent / "fixtures"
@@ -79,7 +79,7 @@ def test_main_hs_override_emitted_verbatim():
     assert files["testing/Main.hs"] == "main :: IO ()\nmain = pure ()\n"
 
 
-def test_stub_main_falls_back_to_prelude():
+def test_stub_main_no_imports_when_no_public_module():
     cabal = (
         "name: foo\nversion: 1\nlibrary\n  build-depends: base\n"
         "  exposed-modules: Foo.Internal, Foo.Internal.Types\n"
@@ -87,8 +87,28 @@ def test_stub_main_falls_back_to_prelude():
     )
     info = parse_cabal(cabal)
     main_hs = render_package(info, "1", "d" * 64, 0, "", {})["testing/Main.hs"]
-    assert "import qualified Prelude ()\n" in main_hs
-    assert "Foo" not in main_hs
+    # an explicit Prelude import would hide putStrLn
+    assert not [ln for ln in main_hs.splitlines() if ln.startswith("import ")]
+    assert "main = putStrLn" in main_hs
+
+
+def test_stub_modules_internal_is_exact_component():
+    cabal = (
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n"
+        "  exposed-modules: Foo.Internalized, MyNotInternal, Internal.Foo, Foo.Internal\n"
+    )
+    assert stub_modules(parse_cabal(cabal)) == ["Foo.Internalized", "MyNotInternal"]
+
+
+def test_common_stanza_import_keeps_condition():
+    cabal = (
+        "name: foo\nversion: 1\ncommon c\n  exposed-modules: Foo.Win\n"
+        "library\n  build-depends: base\n  exposed-modules: Foo\n"
+        "  if os(windows)\n    import: c\n"
+    )
+    info = parse_cabal(cabal)
+    assert info.unconditional_modules == ["Foo"]
+    assert "Foo.Win" in info.exposed_modules
 
 
 def test_zlib_c_dep_and_cabal_revision():
