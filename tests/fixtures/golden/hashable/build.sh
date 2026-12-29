@@ -17,6 +17,8 @@ else
   fi
 fi
 
+cp hackage-revision/hashable.cabal hashable.cabal
+
 printf 'import Distribution.Simple\nmain = defaultMain\n' > Setup.hs
 # compiled Setup: osx ghc ships no runghc; non-unix runghc crashes in the RTS interpreter
 # shellcheck disable=SC2086

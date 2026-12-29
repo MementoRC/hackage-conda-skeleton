@@ -15,7 +15,7 @@ HASHABLE_SHA = "ed0b7c10ce92c9ffe45420dadc38c6d39db486ff3633ff13567cc9f75f79b112
 def _hashable():
     info = parse_cabal((FIX / "hashable.cabal").read_text())
     ov = load_overrides(FIX / "hashable.overrides.yaml")
-    return render_package(info, "1.5.1.0", HASHABLE_SHA, 0, "", ov)
+    return render_package(info, "1.5.1.0", HASHABLE_SHA, 0, "d" * 64, ov)
 
 
 def _zlib():
@@ -114,27 +114,45 @@ def test_common_stanza_import_keeps_condition():
 def test_zlib_c_dep_and_cabal_revision():
     files = _zlib()
     recipe = files["recipe.yaml"]
-    assert "  cabal_revision: 5\n" in recipe
     assert "    - pkgconf\n" in recipe
     assert recipe.count("    - zlib\n") == 2  # host and run
     assert "    sha256: " + "b" * 64 in recipe
     assert "target_directory: hackage-revision" in recipe
-    assert "      CABAL_REVISION: ${{ cabal_revision }}\n" in recipe
+    assert "    file_name: ${{ hs_name }}.cabal\n" in recipe
     assert "no C library to link" not in recipe
     # conditional dep that is false everywhere is dropped, with a comment naming it
     assert "# conditional dep unknown-win-helper dropped" in recipe
     assert "    - haskell-unknown-win-helper" not in recipe
 
 
+def test_revised_recipe_uses_latest_revision_url_without_cabal_revision():
+    recipe = _zlib()["recipe.yaml"]
+    assert (
+        "  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/"
+        "${{ hs_name }}.cabal\n"
+    ) in recipe
+    assert "revision 5 at generation time" in recipe
+    assert "/revision/" not in recipe
+    assert "cabal_revision" not in recipe
+    assert "CABAL_REVISION" not in recipe
+
+
+def test_unrevised_recipe_still_has_cabal_source():
+    files = _hashable()
+    recipe = files["recipe.yaml"]
+    assert "${{ hs_name }}.cabal\n    sha256: " + "d" * 64 in recipe
+    assert "target_directory: hackage-revision" in recipe
+    assert "cp hackage-revision/hashable.cabal hashable.cabal\n" in files["build.sh"]
+
+
 def test_zlib_build_sh_revision_prebuild_and_c_flags():
     sh = _zlib()["build.sh"]
     assert sh.startswith(
-        "set -euxo pipefail\n\n# env from recipe.yaml: HS_NAME, CABAL_REVISION\n\n"
+        "set -euxo pipefail\n\n"
         "# vendored C zlib must not be used; rename so any accidental use fails\n"
         "mv cbits cbits.unused\n\nif [[ "
     )
-    rev_cp = "cp hackage-revision/${HS_NAME}-revision-${CABAL_REVISION}.cabal"
-    assert rev_cp + " ${HS_NAME}.cabal\n" in sh
+    assert "cp hackage-revision/zlib.cabal zlib.cabal\n" in sh
     assert (
         "  --package-db=clear --package-db=global \\\n"
         "  -f-non-blocking-ffi -f pkg-config -f-bundled-c-zlib \\\n"
@@ -182,7 +200,7 @@ def test_overrides_patches_skip_and_unknown_key(tmp_path):
     info = parse_cabal((FIX / "async.cabal").read_text())
     ov = {"patches": ["patches/0001-x.patch"], "skip_non_unix": True, "extra_run": ["libfoo"]}
     recipe = render_package(info, "2.2.6", "c" * 64, 0, "", ov)["recipe.yaml"]
-    assert "  patches:\n    - patches/0001-x.patch\n" in recipe
+    assert "    patches:\n      - patches/0001-x.patch\n" in recipe
     assert "  skip:\n    - win\n" in recipe
     assert "    - libfoo\n" in recipe
     bad = tmp_path / "bad.yaml"
