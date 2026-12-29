@@ -1,9 +1,5 @@
 set -euxo pipefail
 
-{% if cabal_revision %}
-# env from recipe.yaml: HS_NAME, CABAL_REVISION
-
-{% endif %}
 {% if pre_build %}
 <<pre_build>>
 
@@ -25,10 +21,8 @@ else
   fi
 fi
 
-{% if cabal_revision %}
-cp hackage-revision/${HS_NAME}-revision-${CABAL_REVISION}.cabal ${HS_NAME}.cabal
+cp hackage-revision/<<hs_name>>.cabal <<hs_name>>.cabal
 
-{% endif %}
 printf 'import Distribution.Simple\nmain = defaultMain\n' > Setup.hs
 # compiled Setup: osx ghc ships no runghc; non-unix runghc crashes in the RTS interpreter
 # shellcheck disable=SC2086

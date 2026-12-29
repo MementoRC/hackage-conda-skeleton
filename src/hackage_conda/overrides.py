@@ -24,7 +24,6 @@ ALLOWED_KEYS = {
     "pre_build",  # raw shell lines placed before the platform block of build.sh
     "dep_versions",  # {hackage-name: version} for haskell-* deps
     "drop_deps",  # hackage names to leave out of host/run
-    "cabal_revision",  # int, force the revision number
     "test",  # {main_hs, expected_output, packages, check_body}
 }
 

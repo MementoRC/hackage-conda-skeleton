@@ -24,11 +24,19 @@ What it does:
 
 - Latest version from `/package/<name>/preferred`; sha256 of the tarball is
   computed by downloading it.
-- Cabal revision: `/package/<name>-<ver>/revisions/` gives the highest number
-  N. If N > 0 the recipe gets the second `source:` entry (`revision/N.cabal`
-  into `hackage-revision/`) and build.sh copies it over `<name>.cabal`, as in
-  haskell-zlib and haskell-random. The .cabal that is parsed is the latest
-  revision.
+- Cabal revision: the recipe ALWAYS gets a second `source:` entry, Hackage's
+  latest-revision URL `/package/<name>-<ver>/<name>.cabal` (saved as
+  `hackage-revision/<name>.cabal`; Hackage serves revision 0 if the package was
+  never revised), and build.sh copies it over `<name>.cabal`, as in
+  haskell-zlib and haskell-random. Always emitting it means a bot bump to a
+  version that has revisions cannot miss them. Its sha256 is computed from the
+  fetched .cabal. `/package/<name>-<ver>/revisions/` gives the highest number
+  N, which only appears in a comment. The URL has no revision number so the
+  conda-forge bot can bump `version` and re-hash it; there is no
+  `cabal_revision` in the recipe context, script env or overrides.
+  Trade-off: if Hackage revises that version later, a rebuild fails loudly on
+  the sha256 mismatch; refresh the sha256.
+  The .cabal that is parsed is the latest revision.
 - Dependencies from the library stanza: ghc 9.10.3 boot packages
   (`src/hackage_conda/data/ghc_9_10_3_boot.txt`) are dropped; every other one
   becomes `haskell-<dep> ==${{ <dep>_version }}` in host AND run (directly
@@ -44,7 +52,7 @@ What it does:
 Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 `extra_run`, `pkgconf`, `patches`, `license`, `license_file`, `summary`,
 `description`, `homepage`, `repository`, `maintainers`, `skip_non_unix`,
-`pre_build`, `dep_versions`, `drop_deps`, `cabal_revision`, and
+`pre_build`, `dep_versions`, `drop_deps`, and
 `test: {main_hs, expected_output, packages, check_body}`. See
 `tests/fixtures/*.overrides.yaml` for examples (hashable, zlib).
 

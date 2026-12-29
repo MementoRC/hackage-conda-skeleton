@@ -15,8 +15,12 @@ package:
   version: ${{ version }}
 
 source:
-  url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
-  sha256: ed0b7c10ce92c9ffe45420dadc38c6d39db486ff3633ff13567cc9f75f79b112
+  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
+    sha256: ed0b7c10ce92c9ffe45420dadc38c6d39db486ff3633ff13567cc9f75f79b112
+  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}.cabal
+    sha256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    file_name: ${{ hs_name }}.cabal
+    target_directory: hackage-revision
 
 build:
   number: 0

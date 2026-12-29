@@ -368,12 +368,8 @@ def generate_from_hackage(
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
-    revision = (
-        int(ov["cabal_revision"])
-        if "cabal_revision" in ov
-        else hackage.latest_revision(name, version)
-    )
-    rev_sha = hackage.revision_sha256(name, version, revision) if revision else ""
+    revision = hackage.latest_revision(name, version)
+    rev_sha = hackage.latest_cabal_sha256(name, version)
     dep_versions = _resolve_dep_versions(info, ov, hackage)
     files = render_package(
         info, version, sha256, revision, rev_sha, ov, dep_versions, vendored=vendored
@@ -386,9 +382,8 @@ def generate_offline(
 ) -> tuple[CabalInfo, dict[str, str]]:
     info = parse_cabal(cabal_text)
     version = version or info.version
-    revision = int(ov.get("cabal_revision", 0))
     files = render_package(
-        info, version, PLACEHOLDER_SHA, revision, PLACEHOLDER_SHA, ov, placeholder_hashes=True
+        info, version, PLACEHOLDER_SHA, 0, PLACEHOLDER_SHA, ov, placeholder_hashes=True
     )
     return info, files
 

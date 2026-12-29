@@ -53,11 +53,11 @@ def test_latest_revision_never_revised_is_zero():
     assert Hackage(fetch).latest_revision("foo", "1.0") == 0
 
 
-def test_revision_sha256_uses_revision_url():
+def test_latest_cabal_sha256_uses_latest_revision_url():
     data = b"revised cabal"
-    url = f"{BASE}/package/foo-1.0/revision/3.cabal"
+    url = f"{BASE}/package/foo-1.0/foo.cabal"
     fetch, _ = _fake({url: data})
-    assert Hackage(fetch).revision_sha256("foo", "1.0", 3) == hashlib.sha256(data).hexdigest()
+    assert Hackage(fetch).latest_cabal_sha256("foo", "1.0") == hashlib.sha256(data).hexdigest()
 
 
 def test_cabal_text_url():

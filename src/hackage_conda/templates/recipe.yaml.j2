@@ -4,9 +4,6 @@ context:
   name: <<pkg_name>>
   version: "<<version>>"
   hs_name: <<hs_name>>
-{% if cabal_revision %}
-  cabal_revision: <<cabal_revision>>
-{% endif %}
   ghc_version: "<<ghc_version>>"
 {% for d in hs_deps %}
   <<d.var>>: "<<d.version>>"
@@ -21,7 +18,6 @@ package:
   version: ${{ version }}
 
 source:
-{% if cabal_revision %}
   - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
     sha256: <<sha256>><<sha_todo>>
 {% if patches %}
@@ -30,21 +26,11 @@ source:
       - <<p>>
 {% endfor %}
 {% endif %}
-  # Hackage metadata revision (latest bounds); Stackage uses it too
-  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/revision/${{ cabal_revision }}.cabal
+  # latest Hackage revision (bot re-hashes on bump); revision <<cabal_revision>> at generation time
+  - url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}.cabal
     sha256: <<rev_sha256>><<sha_todo>>
-    file_name: ${{ hs_name }}-revision-${{ cabal_revision }}.cabal
+    file_name: ${{ hs_name }}.cabal
     target_directory: hackage-revision
-{% else %}
-  url: https://hackage.haskell.org/package/${{ hs_name }}-${{ version }}/${{ hs_name }}-${{ version }}.tar.gz
-  sha256: <<sha256>><<sha_todo>>
-{% if patches %}
-  patches:
-{% for p in patches %}
-    - <<p>>
-{% endfor %}
-{% endif %}
-{% endif %}
 
 build:
   number: 0
@@ -63,10 +49,6 @@ build:
     file: build.sh
     interpreter: bash
     env:
-{% if cabal_revision %}
-      HS_NAME: ${{ hs_name }}
-      CABAL_REVISION: ${{ cabal_revision }}
-{% endif %}
       HS_VERSION: ${{ version }}
       HS_ABI: ${{ hs_abi }}
 

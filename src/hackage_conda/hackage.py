@@ -130,6 +130,7 @@ class Hackage:
         nums = _revision_numbers(json.loads(self._fetch(url, "application/json")))
         return max(nums) if nums else 0
 
-    def revision_sha256(self, name: str, version: str, revision: int) -> str:
-        url = f"{BASE}/package/{name}-{version}/revision/{revision}.cabal"
+    def latest_cabal_sha256(self, name: str, version: str) -> str:
+        """sha256 of the latest-revision .cabal (the URL the recipe uses)."""
+        url = f"{BASE}/package/{name}-{version}/{name}.cabal"
         return hashlib.sha256(self._fetch(url, None)).hexdigest()
