@@ -161,6 +161,30 @@ def _map_c_libs(info: CabalInfo, c_libs: dict) -> tuple[list[str], list[str]]:
     return mapped, unknown
 
 
+_SEL_TESTS = {
+    "unix": '"${IS_UNIX}" == 1',
+    "win": '"${IS_UNIX}" != 1',
+    "osx": '"$(uname)" == Darwin',
+    "linux": '"$(uname)" == Linux',
+}
+
+
+def sel_guard(sel: str) -> str:
+    """bash condition for a conda selector (atoms joined by `or`); "" if empty or unmappable."""
+    atoms = [a.strip() for a in sel.split(" or ")] if sel else []
+    if not atoms or any(a not in _SEL_TESTS for a in atoms):
+        return ""
+    return "[[ " + " || ".join(_SEL_TESTS[a] for a in atoms) + " ]]"
+
+
+def stub_modules(info: CabalInfo) -> list[str]:
+    """Unconditional, non-internal exposed modules for the default Main.hs; Prelude if none."""
+    mods = [
+        m for m in info.unconditional_modules if ".Internal" not in m and not m.endswith("Internal")
+    ]
+    return mods or ["Prelude"]
+
+
 def _description_lines(info: CabalInfo, ov: dict) -> list[str]:
     if "description" in ov:
         return [ln for ln in ov["description"].splitlines() if ln.strip()]
@@ -214,6 +238,7 @@ def render_package(
                 "var": dep_var(d.name.lower()),
                 "version": pinned.get(d.name, dep_versions.get(d.name, "TODO")),
                 "sel": selector,
+                "guard": sel_guard(selector),
             }
         )
     dropped_comment = (
@@ -290,6 +315,7 @@ def render_package(
         "check_lines": check_lines,
         "pkg_flags": " ".join(f"-package {p}" for p in packages),
         "module": module,
+        "modules": stub_modules(info),
         "stub_line": stub_line,
         "homepage": https_github(
             ov.get("homepage") or info.homepage or f"https://hackage.haskell.org/package/{hs_name}"
