@@ -44,6 +44,54 @@ def test_hashable_recipe_matches_hand_written_modulo_comments():
     assert got == want
 
 
+def _sublib():
+    info = parse_cabal((FIX / "sublib.cabal").read_text())
+    return render_package(info, "0.1.0.0", "e" * 64, 0, "f" * 64, {}, boot={"base"})
+
+
+def test_description_leading_separator_and_haddock_stripped():
+    recipe = _sublib()["recipe.yaml"]
+    assert "TODO: describe" not in recipe
+    assert "Fixture for sublib and Data.Sublib, see helper and the docs or https://example.org." in " ".join(
+        ln.strip() for ln in recipe.splitlines()
+    )
+    assert "Second paragraph" not in recipe
+
+
+def test_unused_sublibrary_is_stripped_in_build_sh():
+    sh = _sublib()["build.sh"]
+    assert "# drop sublibrary benchmarks-O2: not used by the main library (needs base, random, tasty)" in sh
+    assert '$2 == "benchmarks-O2"' in sh
+    assert sh.index("cp hackage-revision/sublib.cabal") < sh.index("# drop sublibrary")
+    assert "drop sublibrary internal-helper" not in sh
+    assert "drop sublibrary deep-helper" not in sh
+
+
+def test_strip_awk_normalises_crlf():
+    assert "awk '{ sub(/\\r$/, \"\") } /^[^ \\t]/" in _sublib()["build.sh"]
+
+
+def test_crlf_cabal_still_parses_sublibraries():
+    text = (FIX / "sublib.cabal").read_text().replace("\n", "\r\n")
+    info = parse_cabal(text)
+    assert {s.name: s.used for s in info.sublibraries} == {
+        "internal-helper": True, "deep-helper": True, "benchmarks-O2": False,
+    }  # fmt: skip
+    assert {d.name for d in info.deps} == {"base", "prim-dep", "helper-dep", "deep-dep"}
+
+
+def test_sublibrary_deps_in_recipe():
+    recipe = _sublib()["recipe.yaml"]
+    for used in ("haskell-prim-dep", "haskell-helper-dep", "haskell-deep-dep"):
+        assert used in recipe
+    for unused in ("haskell-random", "haskell-tasty", "haskell-criterion"):
+        assert unused not in recipe
+
+
+def test_hashable_has_no_sublibrary_strip():
+    assert "drop sublibrary" not in _hashable()["build.sh"]
+
+
 def test_hashable_file_set():
     assert set(_hashable()) == {
         "recipe.yaml", "build.sh", "testing/test_hashable.sh", "testing/Main.hs",

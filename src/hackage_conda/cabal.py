@@ -14,6 +14,7 @@ _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
 _ELSE_RE = re.compile(r"^else\b", re.IGNORECASE)
 _DEP_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::[A-Za-z0-9_-]+)?\s*(.*)$", re.DOTALL)
+_DEP_REF_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::([A-Za-z0-9_-]+))?")
 _PKGCONFIG_RE = re.compile(r"^([^\s<>=^,]+)")
 
 _LICENSES = {
@@ -43,6 +44,13 @@ class Flag:
 
 
 @dataclass
+class Sublibrary:
+    name: str
+    deps: list[Dep] = field(default_factory=list)
+    used: bool = False
+
+
+@dataclass
 class CabalInfo:
     name: str = ""
     version: str = ""
@@ -59,6 +67,7 @@ class CabalInfo:
     c_sources: list[tuple[str, str | None]] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
+    sublibraries: list[Sublibrary] = field(default_factory=list)
 
 
 def _indent(line: str) -> int:
@@ -155,6 +164,38 @@ def _parse_deps(entries, self_name: str) -> list[Dep]:
     return list(found.values())
 
 
+def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
+    """Sublibrary names referenced by build-depends as `<self>:<sub>` or a bare `<sub>`."""
+    refs: set[str] = set()
+    for key, value, _ in entries:
+        if key != "build-depends":
+            continue
+        for item in _split_commas(value):
+            m = _DEP_REF_RE.match(item)
+            if not m:
+                continue
+            pkg, sub = m.groups()
+            if sub is None and pkg in known:
+                refs.add(pkg)
+            elif sub in known and pkg == self_name:
+                refs.add(sub)
+    return refs
+
+
+def _used_sublibs(main_entries, subs: dict[str, list], self_name: str) -> set[str]:
+    """Sublibraries reachable from the main library's build-depends."""
+    known = set(subs)
+    used: set[str] = set()
+    todo = _sublib_refs(main_entries, self_name, known)
+    while todo:
+        name = todo.pop()
+        if name in used:
+            continue
+        used.add(name)
+        todo |= _sublib_refs(subs[name], self_name, known) - used
+    return used
+
+
 def _unique(items: list[str]) -> list[str]:
     seen: list[str] = []
     for i in items:
@@ -176,6 +217,7 @@ def parse_cabal(text: str) -> CabalInfo:
     fields: dict[str, list[str]] = {}
     commons: dict[str, list] = {}
     library: list = []
+    sublibs: dict[str, list] = {}
     info = CabalInfo()
     for header, body in _blocks(text):
         m = _FIELD_RE.match(header)
@@ -191,6 +233,8 @@ def parse_cabal(text: str) -> CabalInfo:
             commons[words[1]] = _entries(body)
         elif kind == "library" and len(words) == 1:
             library = _entries(body)
+        elif kind == "library" and len(words) == 2:
+            sublibs[words[1]] = _entries(body)
         elif kind == "flag" and len(words) > 1:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
@@ -214,9 +258,12 @@ def parse_cabal(text: str) -> CabalInfo:
     info.synopsis = one("synopsis")
     desc: list[str] = []
     for part in fields.get("description", []):
-        if part.strip() == ".":
+        s = part.strip()
+        if not desc and s in ("", "."):
+            continue  # leading paragraph separators carry no text
+        if s == ".":
             break
-        desc.append(part.strip())
+        desc.append(s)
     info.description = " ".join(desc).strip()
     lic = one("license")
     info.license = _LICENSES.get(lic, lic)
@@ -225,7 +272,14 @@ def parse_cabal(text: str) -> CabalInfo:
     info.homepage = one("homepage")
 
     entries = _expand(library, commons)
-    info.deps = _parse_deps(entries, info.name)
+    sub_entries = {n: _expand(e, commons) for n, e in sublibs.items()}
+    used = _used_sublibs(entries, sub_entries, info.name)
+    for n, e in sub_entries.items():
+        deps = [d for d in _parse_deps(e, info.name) if d.name not in sublibs]
+        info.sublibraries.append(Sublibrary(n, deps, n in used))
+    # deps of used sublibraries are recipe deps; unused ones are stripped at build time
+    used_entries = [x for n in sub_entries if n in used for x in sub_entries[n]]
+    info.deps = [d for d in _parse_deps(entries + used_entries, info.name) if d.name not in sublibs]
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []
