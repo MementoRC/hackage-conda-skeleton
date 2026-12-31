@@ -119,6 +119,13 @@ test matrix in the `py311`/`py312` environments and quality checks in `ci`.
 Branch flow: `feat/*` -> `development` -> `main`, always via pull request.
 PRs to `main` must come from `development` in this repository (not a fork).
 
+## Releases
+
+Versions follow `project.version` in `pyproject.toml`; bump it in the
+`development` -> `main` PR. Release by pushing tag `vX.Y.Z` on `main`, or by
+running the Release workflow from the Actions tab with that tag. Release notes
+are generated from merged PR titles.
+
 ## License
 
 MIT, see LICENSE.

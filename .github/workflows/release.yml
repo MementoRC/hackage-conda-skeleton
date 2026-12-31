@@ -1,0 +1,61 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create on main HEAD (e.g. v0.1.0)"
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the release (and the tag on dispatch)
+    env:
+      # Tag push: the pushed tag. Dispatch: the input, created on main below.
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      # TODO: SHA-pin (no checkout pin available locally to reuse)
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # Dispatch releases main HEAD; tag pushes check out the tag itself.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+
+      - name: Check tag matches pyproject version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "Tag $TAG does not match pyproject.toml version $version"
+            exit 1
+          fi
+
+      - name: Check commit is on main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Commit $(git rev-parse --short HEAD) is not on origin/main"
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: |
+          python3 -m pip install build
+          python3 -m build
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # Dispatch: gh creates the tag at main HEAD. Push: tag must already exist.
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            target=(--target "$(git rev-parse HEAD)")
+          else
+            target=(--verify-tag)
+          fi
+          gh release create "$TAG" dist/* "${target[@]}" --generate-notes --title "$TAG"
