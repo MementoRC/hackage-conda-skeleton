@@ -12,25 +12,37 @@ permissions:
   contents: read
 jobs:
   release:
+    # Dispatch only from main, so a modified workflow on another ref never gets write access.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write  # create the release (and the tag on dispatch)
     env:
       # Tag push: the pushed tag. Dispatch: the input, created on main below.
       TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      EVENT: ${{ github.event_name }}
     steps:
-      # TODO: SHA-pin (no checkout pin available locally to reuse)
-      - uses: actions/checkout@v4
+      - name: Validate tag format
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Tag must match vX.Y.Z"
+            exit 1
+          fi
+
+      # actions/checkout v4 (11d5960a326750d5838078e36cf38b85af677262)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+          persist-credentials: false
           # Dispatch releases main HEAD; tag pushes check out the tag itself.
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
 
-      - name: Check tag matches pyproject version
+      - name: Check tag matches package version
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if [ "${TAG#v}" != "$version" ]; then
-            echo "Tag $TAG does not match pyproject.toml version $version"
+          pkg=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/hackage_conda/__init__.py)
+          if [ "${TAG#v}" != "$version" ] || [ "$pkg" != "$version" ]; then
+            echo "Tag $TAG, pyproject.toml $version and __version__ $pkg must agree"
             exit 1
           fi
 
@@ -42,20 +54,32 @@ jobs:
             exit 1
           fi
 
+      - name: Check existing tag points at this commit
+        run: |
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "Tag $TAG exists at a different commit than the checked-out one"
+              exit 1
+            fi
+          elif [ "$EVENT" != "workflow_dispatch" ]; then
+            echo "Tag $TAG not found"
+            exit 1
+          fi
+
       - name: Build sdist and wheel
         run: |
-          python3 -m pip install build
+          python3 -m pip install 'build==1.2.2.post1'
           python3 -m build
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
         run: |
-          # Dispatch: gh creates the tag at main HEAD. Push: tag must already exist.
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            target=(--target "$(git rev-parse HEAD)")
+          # Resumable: a rerun after a partial failure uploads to the existing release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
           else
-            target=(--verify-tag)
+            # Dispatch: gh creates the tag at main HEAD. Push: tag already exists.
+            gh release create "$TAG" dist/* --target "$(git rev-parse HEAD)" --generate-notes --title "$TAG"
           fi
-          gh release create "$TAG" dist/* "${target[@]}" --generate-notes --title "$TAG"
