@@ -15,6 +15,7 @@ _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
 _ELSE_RE = re.compile(r"^else\b", re.IGNORECASE)
 _DEP_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::[A-Za-z0-9_-]+)?\s*(.*)$", re.DOTALL)
 _DEP_REF_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::([A-Za-z0-9_-]+))?")
+_SUBLIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _PKGCONFIG_RE = re.compile(r"^([^\s<>=^,]+)")
 
 _LICENSES = {
@@ -125,12 +126,17 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
     return out
 
 
-def _expand(entries, commons):
-    out = []
+def _expand(entries, commons, _seen: tuple[str, ...] = ()):
+    out: list = []
     for e in entries:
         if e[0] == "import":
             for n in re.split(r"[,\s]+", e[1]):
-                out.extend((k, v, e[2] + c) for k, v, c in commons.get(n, []))
+                if n in _seen:
+                    continue  # import cycle
+                out.extend(
+                    (k, v, e[2] + c)
+                    for k, v, c in _expand(commons.get(n, []), commons, (*_seen, n))
+                )
         else:
             out.append(e)
     return out
@@ -218,6 +224,7 @@ def parse_cabal(text: str) -> CabalInfo:
     commons: dict[str, list] = {}
     library: list = []
     sublibs: dict[str, list] = {}
+    unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     for header, body in _blocks(text):
         m = _FIELD_RE.match(header)
@@ -235,6 +242,8 @@ def parse_cabal(text: str) -> CabalInfo:
             library = _entries(body)
         elif kind == "library" and len(words) == 2:
             sublibs[words[1]] = _entries(body)
+            if not _SUBLIB_NAME_RE.match(words[1]):
+                unsafe.add(words[1])
         elif kind == "flag" and len(words) > 1:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
@@ -273,7 +282,7 @@ def parse_cabal(text: str) -> CabalInfo:
 
     entries = _expand(library, commons)
     sub_entries = {n: _expand(e, commons) for n, e in sublibs.items()}
-    used = _used_sublibs(entries, sub_entries, info.name)
+    used = _used_sublibs(entries, sub_entries, info.name) | unsafe  # never strip an unsafe name
     for n, e in sub_entries.items():
         deps = [d for d in _parse_deps(e, info.name) if d.name not in sublibs]
         info.sublibraries.append(Sublibrary(n, deps, n in used))
@@ -283,7 +292,7 @@ def parse_cabal(text: str) -> CabalInfo:
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []
-    for key, value, conds in entries:
+    for key, value, conds in entries + used_entries:
         if key == "pkgconfig-depends":
             for item in _split_commas(value):
                 pm = _PKGCONFIG_RE.match(item)

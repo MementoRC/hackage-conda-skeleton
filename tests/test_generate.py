@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -52,23 +54,50 @@ def _sublib():
 def test_description_leading_separator_and_haddock_stripped():
     recipe = _sublib()["recipe.yaml"]
     assert "TODO: describe" not in recipe
-    assert "Fixture for sublib and Data.Sublib, see helper and the docs or https://example.org." in " ".join(
-        ln.strip() for ln in recipe.splitlines()
+    assert (
+        "Fixture for sublib and Data.Sublib, see helper and the docs or https://example.org."
+        in " ".join(ln.strip() for ln in recipe.splitlines())
     )
     assert "Second paragraph" not in recipe
 
 
 def test_unused_sublibrary_is_stripped_in_build_sh():
     sh = _sublib()["build.sh"]
-    assert "# drop sublibrary benchmarks-O2: not used by the main library (needs base, random, tasty)" in sh
+    assert (
+        "# drop sublibrary benchmarks-O2: not used by the main library (needs base, random, tasty)"
+        in sh
+    )
     assert '$2 == "benchmarks-O2"' in sh
     assert sh.index("cp hackage-revision/sublib.cabal") < sh.index("# drop sublibrary")
     assert "drop sublibrary internal-helper" not in sh
     assert "drop sublibrary deep-helper" not in sh
 
 
+@pytest.mark.skipif(shutil.which("awk") is None, reason="awk not available")
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_generated_awk_strips_only_unused_stanza(tmp_path, eol):
+    sh = _sublib()["build.sh"]
+    cmd = next(ln for ln in sh.splitlines() if ln.startswith("awk ") and "benchmarks-O2" in ln)
+    cmd = cmd.split(" || ")[0]
+    (tmp_path / "sublib.cabal").write_bytes(
+        (FIX / "sublib.cabal").read_text().replace("\n", eol).encode()
+    )
+    subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, check=True)
+    out = (tmp_path / "sublib.cabal.tmp").read_text()
+    assert "library benchmarks-O2" not in out
+    assert "Data.Sublib.Bench" not in out
+    assert "tasty" not in out
+    for kept in (
+        "library internal-helper",
+        "library deep-helper",
+        "benchmark bench",
+        "Data.Sublib.Deep",
+    ):
+        assert kept in out
+
+
 def test_strip_awk_normalises_crlf():
-    assert "awk '{ sub(/\\r$/, \"\") } /^[^ \\t]/" in _sublib()["build.sh"]
+    assert 'awk \'{ sub(/\\r$/, "") } /^[^ \\t]/' in _sublib()["build.sh"]
 
 
 def test_crlf_cabal_still_parses_sublibraries():
