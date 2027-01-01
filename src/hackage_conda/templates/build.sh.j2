@@ -26,6 +26,12 @@ else
 fi
 
 cp hackage-revision/<<hs_name>>.cabal <<hs_name>>.cabal
+{% for sub in unused_sublibs %}
+
+# drop sublibrary <<sub.name>>: not used by the main library (needs <<sub.needs>>)
+awk '{ sub(/\r$/, "") } /^[^ \t]/ && !/^--/ {skip = (tolower($1) == "library" && $2 == "<<sub.name>>")} !skip' <<hs_name>>.cabal > <<hs_name>>.cabal.tmp || { echo "awk failed dropping sublibrary <<sub.name>>" >&2; exit 1; }
+mv <<hs_name>>.cabal.tmp <<hs_name>>.cabal
+{% endfor %}
 
 printf 'import Distribution.Simple\nmain = defaultMain\n' > Setup.hs
 # compiled Setup: osx ghc ships no runghc; non-unix runghc crashes in the RTS interpreter

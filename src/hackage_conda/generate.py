@@ -186,10 +186,27 @@ def stub_modules(info: CabalInfo) -> list[str]:
     return [m for m in info.unconditional_modules if "Internal" not in m.split(".")]
 
 
+_HADDOCK_SUBS = [
+    (re.compile(r"<[^<>|\s]+://[^<>|\s]*\|([^<>]+)>"), r"\1"),  # <url|text>
+    (re.compile(r"<([^<>|\s]+://[^<>|\s]*)>"), r"\1"),  # <url>
+    (re.compile(r"(?<![\w@])@([^@\s](?:[^@]*[^@\s])?)@(?![\w@])"), r"\1"),  # @code@
+    (re.compile(r'"([A-Z]\w*(?:\.[A-Z]\w*)*)"'), r"\1"),  # "Module.Name"
+    (re.compile(r"(?<![\w'])'([A-Za-z_][\w.']*)'(?!\w)"), r"\1"),  # 'identifier'
+]
+
+
+def strip_haddock(text: str) -> str:
+    """Remove simple haddock markup, keeping the visible text."""
+    for pat, repl in _HADDOCK_SUBS:
+        text = pat.sub(repl, text)
+    return text
+
+
 def _description_lines(info: CabalInfo, ov: dict) -> list[str]:
     if "description" in ov:
         return [ln for ln in ov["description"].splitlines() if ln.strip()]
-    text = _ascii(info.description).strip()
+    text = strip_haddock(_ascii(info.description)).strip()
+    text = re.sub(r"\s+\.$", ".", text)  # upstream typo "framework ."
     if not text:
         return [f"TODO: describe {info.name}"]
     return textwrap.wrap(text, width=72)
@@ -310,6 +327,11 @@ def render_package(
         "dropped_comment": dropped_comment,
         "vendored_comment": vendored_comment,
         "flags_comment": flags_comment,
+        "unused_sublibs": [
+            {"name": s.name, "needs": ", ".join(d.name for d in s.deps) or "nothing"}
+            for s in info.sublibraries
+            if not s.used
+        ],
         "pre_build": ov.get("pre_build", "").rstrip("\n") or auto_pre_build,
         "test_file": test_file,
         "holds": join_and([hs_name] + [d["name"] for d in hs_deps]),
