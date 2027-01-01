@@ -37,6 +37,9 @@ CASES = [
     ("impl(ghc == 9.10.3-rc1)", True),
     ("impl(ghc == 9.10.2-rc1)", False),
     ("impl(ghc >= 9.10.3-alpha-2)", True),
+    ("impl(ghc == 09.10.*)", True),
+    ("impl(ghc == 09.8.*)", False),
+    ("impl(ghc>=9.2)", True),
     ("impl(ghc == 9.10. *)", True),
     ("impl(ghc == 9.8.  *)", False),
     ("impl(ghc <= 123456789)", True),
@@ -157,8 +160,11 @@ def test_operators_and_whitespace_ok(cond, expected):
         "impl(ghc -None)",
         "impl(123)",
         "impl(ghc_x)",
-        "impl(ghc == 09.10.*)",
         "impl(ghc == 9.10.3-caf_e)",
+        "impl(ghc-any)",
+        "impl(ghc-9.10)",
+        "impl(ghc == \u0669.10.*)",
+        "impl(ghc >= 09.10)",
     ],
 )
 def test_impl_malformed_raises(bad):

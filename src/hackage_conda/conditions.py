@@ -27,14 +27,21 @@ _TOKEN = re.compile(
     r"|(flag|os|arch|impl)[ \t]*\(|(true|True|false|False)(?![\w-]))",
 )
 _OUTER_OPS = frozenset({"||", "&&", "!"})
-_IMPL_RE = re.compile(r"^([^\W_]+)[ \t]*(.*)$", re.DOTALL)  # Cabal: isAlphaNum
+# Cabal lexes the whole name token (alphanumerics and `-`) before any range, so
+# `ghc-any` is one token; operator chars are a separate class (`ghc>=9.2` is fine).
+_IMPL_RE = re.compile(r"^([\w-]+)[ \t]*(.*)$", re.DOTALL)
+_IMPL_NAME = re.compile(r"[^\W_]+")  # a valid compiler name: isAlphaNum only
 _OS_ALIASES = {"mingw32": "windows", "win32": "windows", "darwin": "osx"}
 _IDENT_ARG = re.compile(r"[ \t]*([\w.-]+)[ \t]*\)")
 _NUM = r"(?:0|[1-9][0-9]{0,8})"
+# Cabal's condition wildcard path is lenient about leading zeros in the prefix
+# (`== 09.10.*`); accepting is the safe side. Plain versions stay strict (_NUM).
+_WNUM = r"[0-9]{1,9}"
 _RANGE_TOKEN = re.compile(
     r"[ \t]*(\(|\)|-any(?![\w-])|-none(?![\w-])"
     rf"|[{_OPCHARS}]+"
-    rf"|{_NUM}(?:\.{_NUM})*(?:\.[ \t]*\*(?![{_OPCHARS}])|(?:-[^\W_]+)*)(?![\w.]))",
+    rf"|{_WNUM}(?:\.{_WNUM})*\.[ \t]*\*(?![{_OPCHARS}])(?![\w.])"
+    rf"|{_NUM}(?:\.{_NUM})*(?:-[^\W_]+)*(?![\w.]))",
 )
 _RANGE_OPS = frozenset({"||", "&&", "^>=", ">=", "<=", "==", "<", ">"})
 _MAX_RANGE_DEPTH = 50
@@ -184,7 +191,7 @@ class _RangeParser:
 def _impl(arg: str) -> bool:
     m = _IMPL_RE.match(arg.strip(_WS))
     # Cabal rejects names made only of ASCII digits.
-    if not m or re.fullmatch(r"[0-9]+", m.group(1)):
+    if not m or not _IMPL_NAME.fullmatch(m.group(1)) or re.fullmatch(r"[0-9]+", m.group(1)):
         raise CondError(f"malformed impl() argument: {arg!r}")
     rest = m.group(2).strip(_WS)
     # Cabal parses the range for every compiler name; only ghc can be true here.
