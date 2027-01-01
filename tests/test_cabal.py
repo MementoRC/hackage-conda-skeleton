@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from hackage_conda.cabal import normalise_repo, parse_cabal
 from hackage_conda.conditions import OSES, condition_oses
 from hackage_conda.generate import render_package
@@ -256,6 +258,54 @@ def test_os_conditional_non_buildable_keeps_component_with_selector():
         "executable tool\n  build-depends: base, exe-dep\n  if os(windows)\n    buildable: False\n"
     )
     assert "exe-dep" in _deps(parse_cabal(text))
+
+
+def _exe_text(flag_stanza: str, guard: str) -> str:
+    return (
+        f"name: n\nversion: 1\n\n{flag_stanza}library\n  build-depends: base\n\n"
+        f"executable tool\n  build-depends: base, exe-dep\n{guard}"
+    )
+
+
+def test_manual_flag_default_disables_component_pruned():
+    flag = "flag exe\n  default: False\n  manual: True\n\n"
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"))
+    assert "exe-dep" not in _deps(info)
+    assert info.pruned_flags == {"exe": False}
+
+
+def test_automatic_flag_default_disables_component_kept():
+    flag = "flag exe\n  default: False\n"
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"))
+    assert "exe-dep" in _deps(info)
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"), [("exe", False)])
+    assert "exe-dep" in _deps(info)
+
+
+def test_impl_non_buildable_kept():
+    info = parse_cabal(_exe_text("", "  if impl(ghc >= 1)\n    buildable: False\n"))
+    assert "exe-dep" in _deps(info)
+
+
+def test_manual_flag_mixed_with_os_kept():
+    flag = "flag exe\n  default: False\n  manual: True\n\n"
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe) && os(windows)\n    buildable: False\n"))
+    assert "exe-dep" in _deps(info)
+
+
+def test_override_enabling_manual_flag_executable_kept_with_deps():
+    flag = "flag exe\n  default: False\n  manual: True\n\n"
+    text = _exe_text(flag, "  if !flag(exe)\n    buildable: False\n")
+    info = parse_cabal(text, [("exe", True)])
+    assert "exe-dep" in _deps(info)
+    assert info.pruned_flags == {}
+
+
+def test_render_rejects_override_that_contradicts_parse_time_pruning():
+    flag = "flag exe\n  default: False\n  manual: True\n\n"
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"))
+    with pytest.raises(ValueError, match="same overrides"):
+        render_package(info, "1", "s", None, "r", {"flags": ["-f exe"]}, boot=set(), c_libs={})
 
 
 _SUB = (

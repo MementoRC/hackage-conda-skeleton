@@ -11,7 +11,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from .conditions import OSES, CondError, condition_oses
+from .conditions import OSES, CondError, _tokens, condition_oses
 
 _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
@@ -75,6 +75,8 @@ class CabalInfo:
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
     sublibraries: list[Sublibrary] = field(default_factory=list)
+    # manual flag values that pruned a component at parse time
+    pruned_flags: dict[str, bool] = field(default_factory=dict)
 
 
 def _indent(line: str) -> int:
@@ -249,27 +251,33 @@ def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[st
     return used
 
 
-def _non_buildable(entries, flags: dict[str, bool]) -> bool:
-    """True when a component contributes nothing: `buildable: False` that always applies.
+def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
+    """Conservative pruning: None keeps the component, else the manual flags the decision used.
 
-    Recipes are per-platform through selectors, so only a `buildable: False` that holds on
-    every platform is a reason to drop the component: unconditional, or conditional on flags
-    that resolve to true. One that depends on os()/arch() holds on some platforms only, so
-    the component and its deps (selectors included) are kept. A condition that cannot be
-    evaluated also keeps the component.
+    Over-inclusion is safe, under-inclusion breaks builds, so a component is dropped only for
+    a `buildable: False` that is unconditional, or conditional purely on manual flags (Cabal
+    never flips those) with a definite value (override or default) that make it hold.
+    Automatic flags (Cabal's configure may flip them), impl() (version handling is deferred),
+    os(), arch(), compound or unparsable conditions never drive pruning.
     """
     for key, value, conds in entries:
         if key != "buildable" or value.strip().lower() != "false":
             continue
         cond = _cond(conds)
         if cond is None:
-            return True
+            return frozenset()
         try:
-            if condition_oses(cond, flags) == frozenset(OSES):
-                return True
+            toks = _tokens(cond)
+            if any(k in ("os", "arch", "impl") for k, _ in toks):
+                continue
+            used = {str(a).lower() for k, a in toks if k == "flag"}
+            if not used <= manual.keys():
+                continue
+            if condition_oses(cond, manual) == frozenset(OSES):
+                return frozenset(used)
         except CondError:
             continue
-    return False
+    return None
 
 
 def _unique(items: list[str]) -> list[str]:
@@ -358,13 +366,19 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
     info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
     info.homepage = one("homepage")
 
-    flag_vals = {f.name: f.default for f in info.flags}
-    flag_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in flag_vals)
+    # Only manual flags have a definite value for pruning (override, else default).
+    manual_vals = {f.name: f.default for f in info.flags if f.manual}
+    manual_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in manual_vals)
 
     def live(raw: list) -> list:
         """Expanded entries of a component, or nothing when it is non-buildable."""
         expanded = _expand(raw, commons)
-        return [] if _non_buildable(expanded, flag_vals) else expanded
+        used = _prune_flags(expanded, manual_vals)
+        if used is None:
+            return expanded
+        # render_package checks these against its overrides (see there)
+        info.pruned_flags.update({n: manual_vals[n] for n in used})
+        return []
 
     entries = _expand(library, commons)
     sub_entries = {n: live(e) for n, e in sublibs.items()}
