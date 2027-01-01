@@ -27,7 +27,7 @@ _TOKEN = re.compile(
     r"|(flag|os|arch|impl)[ \t]*\(|(true|True|false|False)(?![\w-]))",
 )
 _OUTER_OPS = frozenset({"||", "&&", "!"})
-_IMPL_RE = re.compile(r"^([A-Za-z0-9]+)[ \t]*(.*)$", re.DOTALL)
+_IMPL_RE = re.compile(r"^([^\W_]+)[ \t]*(.*)$", re.DOTALL)  # Cabal: isAlphaNum
 _OS_ALIASES = {"mingw32": "windows", "win32": "windows", "darwin": "osx"}
 _IDENT_ARG = re.compile(r"[ \t]*([\w.-]+)[ \t]*\)")
 _NUM = r"(?:0|[1-9][0-9]{0,8})"
@@ -183,7 +183,8 @@ class _RangeParser:
 
 def _impl(arg: str) -> bool:
     m = _IMPL_RE.match(arg.strip(_WS))
-    if not m or m.group(1).isdigit():
+    # Cabal rejects names made only of ASCII digits.
+    if not m or re.fullmatch(r"[0-9]+", m.group(1)):
         raise CondError(f"malformed impl() argument: {arg!r}")
     rest = m.group(2).strip(_WS)
     # Cabal parses the range for every compiler name; only ghc can be true here.
