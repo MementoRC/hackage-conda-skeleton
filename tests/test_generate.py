@@ -237,7 +237,7 @@ def test_zlib_build_sh_revision_prebuild_and_c_flags():
     assert "cp hackage-revision/zlib.cabal zlib.cabal\n" in sh
     assert (
         "  --package-db=clear --package-db=global \\\n"
-        "  -f-non-blocking-ffi -f pkg-config -f-bundled-c-zlib \\\n"
+        "  -f-bundled-c-zlib -f-non-blocking-ffi -f pkg-config \\\n"
         '  --extra-include-dirs="${PREFIX_ROOT}/include" \\\n'
     ) in sh
     assert "-f-non-blocking-ffi" in sh
