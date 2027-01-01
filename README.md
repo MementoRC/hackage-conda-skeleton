@@ -122,9 +122,11 @@ PRs to `main` must come from `development` in this repository (not a fork).
 ## Releases
 
 Versions follow `project.version` in `pyproject.toml`; bump it in the
-`development` -> `main` PR. Release by pushing tag `vX.Y.Z` on `main`, or by
-running the Release workflow from the Actions tab with that tag. Release notes
-are generated from merged PR titles.
+`development` -> `main` PR. Release by pushing tag `vX.Y.Z` on `main`; the
+Release workflow is triggered only by that tag push (no manual dispatch), and a
+tag ruleset restricts who may push `v*` tags. The workflow checks the tag
+against `pyproject.toml` and `__version__`, and that the commit is on `main`.
+Release notes are generated from merged PR titles.
 
 ## License
 
