@@ -1,0 +1,84 @@
+import pytest
+
+from hackage_conda.conditions import CondError, condition_oses
+
+ALL = frozenset({"linux", "osx", "windows"})
+NONE = frozenset()
+
+# GHC_VERSION is 9.10.3
+CASES = [
+    ("impl(ghc)", True),
+    ("impl(ghcjs >= 1)", False),
+    ("impl(ghc <= 9.10)", False),
+    ("impl(ghc < 9.10)", False),
+    ("impl(ghc == 9.10)", False),
+    ("impl(ghc > 9.10)", True),
+    ("impl(ghc >= 9.10)", True),
+    ("impl(ghc == 9.10.3)", True),
+    ("impl(ghc <= 9.10.3)", True),
+    ("impl(ghc < 9.10.3)", False),
+    ("impl(ghc >= 9.10.4)", False),
+    ("impl(ghc > 9.9)", True),
+    ("impl(ghc <= 9.10.3.1)", True),
+    ("impl(ghc==9.10.*)", True),
+    ("impl(ghc == 9.10.*)", True),
+    ("impl(ghc == 9.8.*)", False),
+    ("impl(ghc == 9.*)", True),
+    ("impl(ghc ^>= 9.10.1)", True),
+    ("impl(ghc ^>= 9.10.4)", False),
+    ("impl(ghc ^>= 9.8)", False),
+    ("impl(ghc ^>= 9.10)", True),
+    ("impl(ghc ^>=9.8.1)", False),
+    ("impl(ghc >= 9.2 && < 9.12)", True),
+    ("impl(ghc >= 9.2 && < 9.10)", False),
+    ("impl(ghc >=9.2&&<9.12)", True),
+    ("impl(ghc < 9.0 || >= 9.10)", True),
+    ("impl(ghc < 9.0 || >= 9.12)", False),
+    ("impl(ghc < 9.0 || >= 9.2 && < 9.4)", False),
+    ("impl(ghc >= 9.0 || < 9.0 && < 1)", True),
+    ("impl(ghc (< 9.0 || >= 9.2) && < 9.12)", True),
+    ("impl(ghc (< 9.0 || >= 9.2) && < 9.10)", False),
+    ("impl(ghc ((>= 9.10)))", True),
+    ("impl(ghc -any)", True),
+    ("impl(ghc -none)", False),
+    ("impl(ghc == { 9.8, 9.10.3 })", True),
+    ("impl(ghc == { 9.8, 9.10 })", False),
+    ("impl(ghc ^>= { 9.8, 9.10.1 })", True),
+    ("impl(ghc ^>= { 9.6, 9.8 })", False),
+    ("impl(ghc == 9.10.* || == 9.8.*)", True),
+]
+
+
+@pytest.mark.parametrize(("cond", "expected"), CASES)
+def test_impl_ranges(cond, expected):
+    assert condition_oses(cond, {}) == (ALL if expected else NONE)
+
+
+def test_impl_nested_in_outer_condition():
+    flags = {"x": True, "y": False}
+    assert condition_oses("flag(x) && impl(ghc >= 9.2 && < 9.12)", flags) == ALL
+    assert condition_oses("flag(x) && impl(ghc >= 9.2 && < 9.10)", flags) == NONE
+    assert condition_oses("flag(y) || impl(ghc < 9.0 || >= 9.10)", flags) == ALL
+    assert condition_oses("!impl(ghc == 9.10) && (flag(x))", flags) == ALL
+    assert condition_oses("os(windows) && impl(ghc (>= 9.2 || < 1))", flags) == {"windows"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "impl(ghc >=)",
+        "impl(ghc foo)",
+        "impl(ghc >= 9.2 &&)",
+        "impl(ghc || >= 9.2)",
+        "impl(ghc >= 9.2 < 9.4)",
+        "impl(ghc (>= 9.2)",
+        "impl(ghc >= 9.2))",
+        "impl(ghc == { 9.8, })",
+        "impl(ghc >= 9.*)",
+        "impl(ghc ^>= 9.10.*)",
+        "impl(ghc >= 9..2)",
+    ],
+)
+def test_impl_malformed_raises(bad):
+    with pytest.raises(CondError):
+        condition_oses(bad, {})

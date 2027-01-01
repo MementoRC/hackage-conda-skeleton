@@ -16,15 +16,31 @@ ARCHES = ("x86_64", "aarch64")
 _SELECTOR_NAMES = {"linux": "linux", "osx": "osx", "windows": "win"}
 _TOKEN = re.compile(
     r"\s*(?:(\|\||&&|!|\(|\))|(not)(?![\w-])"
-    r"|(flag|os|arch|impl)\s*\(([^()]*)\)|(true|false)(?![\w-]))",
+    r"|(flag|os|arch|impl)\s*\(|(true|false)(?![\w-]))",
     re.IGNORECASE,
 )
-_IMPL_RE = re.compile(r"^ghc(?![\w-])\s*(.*)$", re.IGNORECASE)
-_VERSION_CMP_RE = re.compile(r"^(>=|<=|==|<|>)\s*(\d+(?:\.\d+)*)$")
+_IMPL_RE = re.compile(r"^ghc(?![\w-])\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_RANGE_TOKEN = re.compile(
+    r"\s*(\|\||&&|\^>=|>=|<=|==|<|>|\(|\)|\{|\}|,|-any(?![\w-])|-none(?![\w-])"
+    r"|\d+(?:\.\d+)*(?:\.\*)?)",
+)
 
 
 class CondError(ValueError):
     """Condition could not be parsed or evaluated."""
+
+
+def _balanced_arg(text: str, start: int) -> tuple[str, int]:
+    """Text up to the `)` closing an already-opened `(`; returns (inner, end pos)."""
+    depth = 1
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i].strip(), i + 1
+    raise CondError(f"missing closing parenthesis: {text!r}")
 
 
 def _tokens(text: str) -> list[tuple[str, object]]:
@@ -41,10 +57,115 @@ def _tokens(text: str) -> list[tuple[str, object]]:
         elif m.group(2):
             out.append(("!", None))
         elif m.group(3):
-            out.append((m.group(3).lower(), m.group(4).strip()))
+            arg, pos = _balanced_arg(text, pos)
+            out.append((m.group(3).lower(), arg))
         else:
-            out.append(("const", m.group(5).lower() == "true"))
+            out.append(("const", m.group(4).lower() == "true"))
     return out
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in text.split("."))
+
+
+def _upper_bound(want: tuple[int, ...]) -> tuple[int, ...]:
+    """Exclusive upper bound of `^>= want`: bump the second component (major)."""
+    return (want[0], (want[1] if len(want) > 1 else 0) + 1)
+
+
+class _RangeParser:
+    """Cabal version-range grammar, evaluated against GHC_VERSION."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.toks: list[str] = []
+        pos = 0
+        while pos < len(text.rstrip()):
+            m = _RANGE_TOKEN.match(text, pos)
+            if not m:
+                raise CondError(f"unsupported impl constraint: {text!r}")
+            self.toks.append(m.group(1))
+            pos = m.end()
+        self.i = 0
+
+    def _peek(self) -> str | None:
+        return self.toks[self.i] if self.i < len(self.toks) else None
+
+    def _next(self) -> str:
+        tok = self._peek()
+        if tok is None:
+            raise CondError(f"unsupported impl constraint: {self.text!r}")
+        self.i += 1
+        return tok
+
+    def parse(self) -> bool:
+        value = self._or()
+        if self.i != len(self.toks):
+            raise CondError(f"unsupported impl constraint: {self.text!r}")
+        return value
+
+    def _or(self) -> bool:
+        value = self._and()
+        while self._peek() == "||":
+            self.i += 1
+            value = self._and() or value
+        return value
+
+    def _and(self) -> bool:
+        value = self._prim()
+        while self._peek() == "&&":
+            self.i += 1
+            value = self._prim() and value
+        return value
+
+    def _prim(self) -> bool:
+        tok = self._next()
+        if tok == "(":
+            value = self._or()
+            if self._next() != ")":
+                raise CondError(f"unsupported impl constraint: {self.text!r}")
+            return value
+        if tok in ("-any", "-none"):
+            return tok == "-any"
+        if tok in ("==", "^>=", ">=", "<=", "<", ">"):
+            return self._compare(tok)
+        raise CondError(f"unsupported impl constraint: {self.text!r}")
+
+    def _compare(self, op: str) -> bool:
+        if op in ("==", "^>=") and self._peek() == "{":
+            self.i += 1
+            return self._version_set(op)
+        return self._test(op, self._next())
+
+    def _version_set(self, op: str) -> bool:
+        result = False
+        while True:
+            result = self._test(op, self._next()) or result
+            tok = self._next()
+            if tok == "}":
+                return result
+            if tok != ",":
+                raise CondError(f"unsupported impl constraint: {self.text!r}")
+
+    def _test(self, op: str, ver: str) -> bool:
+        have = GHC_VERSION
+        if ver.endswith(".*"):
+            if op != "==":
+                raise CondError(f"unsupported impl constraint: {self.text!r}")
+            want = _version(ver[:-2])
+            return want <= have < (*want[:-1], want[-1] + 1)
+        if not ver[0].isdigit():
+            raise CondError(f"unsupported impl constraint: {self.text!r}")
+        want = _version(ver)
+        if op == "^>=":
+            return want <= have < _upper_bound(want)
+        return {
+            ">=": have >= want,
+            "<=": have <= want,
+            "==": have == want,
+            "<": have < want,
+            ">": have > want,
+        }[op]
 
 
 def _impl(arg: str) -> bool:
@@ -54,19 +175,7 @@ def _impl(arg: str) -> bool:
     rest = m.group(1).strip()
     if not rest:
         return True
-    cmp = _VERSION_CMP_RE.match(rest)
-    if not cmp:
-        raise CondError(f"unsupported impl constraint: {arg!r}")
-    want = tuple(int(x) for x in cmp.group(2).split("."))
-    have = GHC_VERSION[: len(want)] if len(want) < len(GHC_VERSION) else GHC_VERSION
-    op = cmp.group(1)
-    return {
-        ">=": have >= want,
-        "<=": have <= want,
-        "==": have == want,
-        "<": have < want,
-        ">": have > want,
-    }[op]
+    return _RangeParser(rest).parse()
 
 
 class _Parser:
