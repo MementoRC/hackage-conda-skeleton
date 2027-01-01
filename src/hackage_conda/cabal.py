@@ -270,6 +270,7 @@ def parse_cabal(text: str) -> CabalInfo:
     library: list = []
     sublibs: dict[str, list] = {}
     executables: list[list] = []
+    foreign: list[list] = []
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     for header, body in _blocks(text):
@@ -292,6 +293,8 @@ def parse_cabal(text: str) -> CabalInfo:
                 unsafe.add(words[1])
         elif kind == "executable" and len(words) > 1:
             executables.append(_entries(body))
+        elif kind == "foreign-library" and len(words) > 1:
+            foreign.append(_entries(body))
         elif kind == "flag" and len(words) > 1:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
@@ -330,12 +333,14 @@ def parse_cabal(text: str) -> CabalInfo:
 
     entries = _expand(library, commons)
     sub_entries = {n: _expand(e, commons) for n, e in sublibs.items()}
-    # Reachability roots: the main library plus every executable. build.sh runs a plain
-    # `Setup configure`/`build` with no --disable-executables, so Cabal configures and builds
-    # executables and demands the sublibraries they use. Tests and benchmarks are not enabled
-    # by default, so they are not roots (which is what strips e.g. a benchmarks-only sublibrary).
-    exe_entries = [x for e in executables for x in _expand(e, commons)]
-    roots = entries + exe_entries
+    # Reachability roots: the main library plus every executable and foreign library. build.sh
+    # runs a plain `Setup configure`/`build` with no --disable-executables, so Cabal configures
+    # and builds those components and demands the sublibraries they use; stripping one would
+    # break the build. Tests and benchmarks are not enabled by default, so they are not roots
+    # (which is what strips e.g. a benchmarks-only sublibrary). Only the main library's own deps
+    # and the retained sublibraries' deps become recipe deps (see used_entries below).
+    extra_roots = [x for e in executables + foreign for x in _expand(e, commons)]
+    roots = entries + extra_roots
     used = _used_sublibs(roots, sub_entries, info.name) | unsafe  # never strip an unsafe name
     for n, e in sub_entries.items():
         info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))

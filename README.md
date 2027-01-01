@@ -68,7 +68,9 @@ Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 - Conditional dependencies: evaluated against the resolved flags; false
   everywhere = dropped, partial = conda selector, unparseable = TODO in host.
   Patches (the generator
-  lists patch paths but does not create patch files).
+  lists patch paths but does not create patch files). `patches:` are attached to
+  the revised `.cabal` source, so they must target that file; the generator
+  does not patch other package source files.
 - `testing/Main.hs`: the default is a stub that imports every unconditional
   exposed module (skipping `Internal` ones; none are imported if no module
   qualifies) and prints `<name>: import ok`. Replace it with a real exercise of
