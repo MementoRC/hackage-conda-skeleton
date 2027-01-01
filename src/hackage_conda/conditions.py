@@ -1,8 +1,13 @@
 """Evaluate cabal `if` conditions for a flag assignment on each target platform.
 
-Supports flag(x), os(x), arch(x), impl(ghc [op version]), `!`/`not`, `&&`, `||`,
+Supports flag(x), os(x), arch(x), impl(ghc [range]), `!`/`not`, `&&`, `||`,
 parentheses and true/false. Anything else raises CondError so callers can fall
 back to a TODO.
+
+The impl range is a Cabal version range: comparisons (`<`, `<=`, `==`, `>=`,
+`>`), wildcards (`== 9.10.*`), caret bounds (`^>= 9.10`, upper bound is the
+next major as in Cabal), `-any`/`-none`, and `&&`/`||`/parentheses (nesting
+capped at 50). Brace version sets are rejected, as in Cabal's condition parser.
 """
 
 from __future__ import annotations

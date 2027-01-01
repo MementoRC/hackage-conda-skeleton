@@ -28,6 +28,8 @@ CASES = [
     ("impl(ghc ^>= 9.10.4)", False),
     ("impl(ghc ^>= 9.8)", False),
     ("impl(ghc ^>= 9.10)", True),
+    ("impl(ghc ^>= 9)", False),  # Cabal majorUpperBound [9] = 9.1
+    ("impl(ghc ^>= 8)", False),
     ("impl(ghc ^>=9.8.1)", False),
     ("impl(ghc >= 9.2 && < 9.12)", True),
     ("impl(ghc >= 9.2 && < 9.10)", False),
