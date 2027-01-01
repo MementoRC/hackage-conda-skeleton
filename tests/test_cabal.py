@@ -308,6 +308,29 @@ def test_render_rejects_override_that_contradicts_parse_time_pruning():
         render_package(info, "1", "s", None, "r", {"flags": ["-f exe"]}, boot=set(), c_libs={})
 
 
+def test_render_rejects_c_lib_rule_flipping_pruning_flag():
+    flag = "flag pkg-config\n  default: False\n  manual: True\n\n"
+    text = _exe_text(flag, "  if !flag(pkg-config)\n    buildable: False\n")
+    text = text.replace(
+        "library\n  build-depends: base\n",
+        "library\n  build-depends: base\n  extra-libraries: z\n",
+        1,
+    )
+    info = parse_cabal(text)
+    assert info.pruned_flags == {"pkg-config": False}
+    with pytest.raises(ValueError, match="same overrides"):
+        render_package(info, "1", "s", None, "r", {}, boot=set(), c_libs={"z": "zlib"})
+
+
+def test_render_accepts_repeated_overrides_ending_at_parse_time_value():
+    flag = "flag exe\n  default: False\n  manual: True\n\n"
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"))
+    out = render_package(
+        info, "1", "s", None, "r", {"flags": ["-f exe", "-f -exe"]}, boot=set(), c_libs={}
+    )
+    assert out
+
+
 _SUB = (
     "name: n\nversion: 1\n\nflag extra\n  default: False\n\n"
     "library\n  build-depends: base, n:helper\n\n"
