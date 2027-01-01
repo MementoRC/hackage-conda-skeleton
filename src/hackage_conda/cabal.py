@@ -11,6 +11,8 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from .conditions import OSES, CondError, condition_oses
+
 _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
 _ELIF_RE = re.compile(r"^(?:elif|else\s+if)\b\s*(.*)$", re.IGNORECASE)
@@ -247,6 +249,29 @@ def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[st
     return used
 
 
+def _non_buildable(entries, flags: dict[str, bool]) -> bool:
+    """True when a component contributes nothing: `buildable: False` that always applies.
+
+    Recipes are per-platform through selectors, so only a `buildable: False` that holds on
+    every platform is a reason to drop the component: unconditional, or conditional on flags
+    that resolve to true. One that depends on os()/arch() holds on some platforms only, so
+    the component and its deps (selectors included) are kept. A condition that cannot be
+    evaluated also keeps the component.
+    """
+    for key, value, conds in entries:
+        if key != "buildable" or value.strip().lower() != "false":
+            continue
+        cond = _cond(conds)
+        if cond is None:
+            return True
+        try:
+            if condition_oses(cond, flags) == frozenset(OSES):
+                return True
+        except CondError:
+            continue
+    return False
+
+
 def _unique(items: list[str]) -> list[str]:
     seen: list[str] = []
     for i in items:
@@ -264,7 +289,9 @@ def normalise_repo(url: str) -> str:
     return url.rstrip("/")
 
 
-def parse_cabal(text: str) -> CabalInfo:
+def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) -> CabalInfo:
+    """Parse cabal text. `flag_overrides` (name, enabled) sit over the flag defaults when
+    deciding which components are non-buildable."""
     fields: dict[str, list[str]] = {}
     commons: dict[str, list] = {}
     library: list = []
@@ -331,15 +358,23 @@ def parse_cabal(text: str) -> CabalInfo:
     info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
     info.homepage = one("homepage")
 
+    flag_vals = {f.name: f.default for f in info.flags}
+    flag_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in flag_vals)
+
+    def live(raw: list) -> list:
+        """Expanded entries of a component, or nothing when it is non-buildable."""
+        expanded = _expand(raw, commons)
+        return [] if _non_buildable(expanded, flag_vals) else expanded
+
     entries = _expand(library, commons)
-    sub_entries = {n: _expand(e, commons) for n, e in sublibs.items()}
+    sub_entries = {n: live(e) for n, e in sublibs.items()}
     # Reachability roots: the main library plus every executable and foreign library. build.sh
     # runs a plain `Setup configure`/`build` with no --disable-executables, so Cabal configures
     # and builds those components and demands the sublibraries they use; stripping one would
     # break the build. Tests and benchmarks are not enabled by default, so they are not roots
     # (which is what strips e.g. a benchmarks-only sublibrary). Only the main library's own deps
     # and the retained sublibraries' deps become recipe deps (see used_entries below).
-    extra_roots = [x for e in executables + foreign for x in _expand(e, commons)]
+    extra_roots = [x for e in executables + foreign for x in live(e)]
     roots = entries + extra_roots
     used = _used_sublibs(roots, sub_entries, info.name) | unsafe  # never strip an unsafe name
     for n, e in sub_entries.items():

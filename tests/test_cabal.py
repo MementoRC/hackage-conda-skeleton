@@ -2,6 +2,7 @@ from pathlib import Path
 
 from hackage_conda.cabal import normalise_repo, parse_cabal
 from hackage_conda.conditions import OSES, condition_oses
+from hackage_conda.generate import render_package
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -213,6 +214,79 @@ def test_foreign_library_sublibrary_is_a_root():
     info = parse_cabal(text)
     used = {s.name: s.used for s in info.sublibraries}
     assert used == {"ffi-helper": True, "unused-helper": False}
+
+
+_EXE_FLAG = (
+    "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
+    "library\n  build-depends: base\n\n"
+    "library helper\n  build-depends: dep-h\n\n"
+    "executable tool\n  build-depends: base, n:helper, exe-dep\n  pkgconfig-depends: libexe\n"
+    "  extra-libraries: exelib\n  if !flag(exe)\n    buildable: False\n"
+)
+
+
+def test_executable_non_buildable_under_flag_default_contributes_nothing():
+    info = parse_cabal(_EXE_FLAG)
+    assert set(_deps(info)) == {"base"}
+    assert info.pkgconfig == []
+    assert info.extra_libraries == []
+    assert {s.name: s.used for s in info.sublibraries} == {"helper": False}
+
+
+def test_executable_buildable_when_flag_is_on():
+    info = parse_cabal(_EXE_FLAG, [("exe", True)])
+    assert set(_deps(info)) == {"base", "exe-dep", "dep-h"}
+    assert info.pkgconfig == ["libexe"]
+    assert info.extra_libraries == ["exelib"]
+    assert {s.name: s.used for s in info.sublibraries} == {"helper": True}
+
+
+def test_unconditionally_non_buildable_executable_is_dropped():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "executable tool\n  build-depends: base, exe-dep\n  buildable: False\n\n"
+        "foreign-library nfl\n  type: native-shared\n  build-depends: ffi-dep\n  buildable: false\n"
+    )
+    assert set(_deps(parse_cabal(text))) == {"base"}
+
+
+def test_os_conditional_non_buildable_keeps_component_with_selector():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "executable tool\n  build-depends: base, exe-dep\n  if os(windows)\n    buildable: False\n"
+    )
+    assert "exe-dep" in _deps(parse_cabal(text))
+
+
+_SUB = (
+    "name: n\nversion: 1\n\nflag extra\n  default: False\n\n"
+    "library\n  build-depends: base, n:helper\n\n"
+    "library helper\n  build-depends: base\n  if flag(extra)\n    build-depends: flag-dep\n"
+    "  if os(windows)\n    build-depends: win-dep\n"
+)
+
+
+def test_sublibrary_conditional_deps_keep_their_conditions():
+    deps = _deps(parse_cabal(_SUB))
+    assert deps["flag-dep"].condition == "flag(extra)"
+    assert deps["win-dep"].condition == "os(windows)"
+    sub = parse_cabal(_SUB).sublibraries[0]
+    assert {d.name: d.condition for d in sub.deps}["win-dep"] == "os(windows)"
+
+
+def test_sublibrary_conditional_deps_resolve_to_selectors_and_flags():
+    def recipe(ov):
+        return render_package(parse_cabal(_SUB), "1", "d" * 64, 0, "", ov, boot={"base"})[
+            "recipe.yaml"
+        ]
+
+    off = recipe({})
+    assert "haskell-flag-dep" not in off
+    assert "haskell-win-dep" in off
+    assert "- haskell-win-dep" in off
+    assert "if: win" in off
+    on = recipe({"flags": ["-f extra"]})
+    assert "haskell-flag-dep" in on
 
 
 def test_sublibrary_modules_excluded_from_default_imports():
