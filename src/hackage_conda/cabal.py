@@ -299,7 +299,7 @@ def parse_cabal(text: str) -> CabalInfo:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
                 Flag(
-                    words[1],
+                    words[1].lower(),
                     default=ent.get("default", "true").strip().lower() == "true",
                     manual=ent.get("manual", "false").strip().lower() == "true",
                 )

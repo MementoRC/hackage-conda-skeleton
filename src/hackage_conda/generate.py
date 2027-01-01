@@ -96,7 +96,7 @@ def hs_dependencies(
 
 
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
-_FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_-]+)")
+_FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_][A-Za-z0-9_-]*)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
 
 
@@ -141,9 +141,9 @@ def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
             tm = _FLAG_TOKEN_RE.fullmatch(tok)
             if not tm:
                 raise ValueError(
-                    f"invalid cabal flag token {tok!r} in {raw!r}: expected [+-]NAME with NAME in [A-Za-z0-9_-]+"
+                    f"invalid cabal flag token {tok!r} in {raw!r}: expected [+-]NAME with NAME in [A-Za-z0-9_][A-Za-z0-9_-]*"
                 )
-            out.append((tm.group(2), tm.group(1) != "-"))
+            out.append((tm.group(2).lower(), tm.group(1) != "-"))
     return out
 
 
