@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from hackage_conda.cabal import normalise_repo, parse_cabal
+from hackage_conda.conditions import OSES, condition_oses
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -96,6 +97,102 @@ def test_unsafe_sublibrary_name_is_never_stripped():
     text = "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\nlibrary a'b$(id)\n  build-depends: base\n"
     info = parse_cabal(text)
     assert [(s.name, s.used) for s in info.sublibraries] == [("a'b$(id)", True)]
+
+
+def _cond_of(body: str) -> dict[str, str | None]:
+    text = f"name: n\nversion: 1\n\nlibrary\n  build-depends: base\n{body}"
+    return {d.name: d.condition for d in parse_cabal(text).deps}
+
+
+def test_nested_conditions_are_parenthesised():
+    conds = _cond_of(
+        "  if flag(a) || flag(b)\n    if flag(c)\n      build-depends: dep-x\n"
+        "    build-depends: dep-y\n"
+    )
+    assert conds["dep-x"] == "(flag(a) || flag(b)) && (flag(c))"
+    assert conds["dep-y"] == "flag(a) || flag(b)"
+    # `||` keeps its scope: false when c is false, whatever a and b are
+    flags = {"a": True, "b": False, "c": False}
+    assert condition_oses(conds["dep-x"], flags) == frozenset()
+
+
+def test_if_elif_else_chain():
+    conds = _cond_of(
+        "  if flag(a)\n    build-depends: da\n"
+        "  elif flag(b)\n    build-depends: db\n"
+        "  else\n    build-depends: dc\n"
+    )
+    assert conds["da"] == "flag(a)"
+    assert conds["db"] == "(flag(b)) && not (flag(a))"
+    assert conds["dc"] == "not ((flag(a)) || (flag(b)))"
+    flags = {"a": False, "b": False}
+    assert condition_oses(conds["dc"], flags) == frozenset(OSES)
+    assert condition_oses(conds["db"], {"a": False, "b": True}) == frozenset(OSES)
+    assert condition_oses(conds["dc"], {"a": False, "b": True}) == frozenset()
+
+
+def test_else_if_chain():
+    conds = _cond_of(
+        "  if flag(a)\n    build-depends: da\n"
+        "  else if flag(b)\n    build-depends: db\n"
+        "  else if flag(c)\n    build-depends: dc\n"
+        "  else\n    build-depends: dd\n"
+    )
+    assert conds["db"] == "(flag(b)) && not (flag(a))"
+    assert conds["dc"] == "(flag(c)) && not ((flag(a)) || (flag(b)))"
+    assert conds["dd"] == "not ((flag(a)) || (flag(b)) || (flag(c)))"
+
+
+def test_chains_do_not_leak_between_nested_blocks():
+    conds = _cond_of(
+        "  if flag(a)\n    if flag(b)\n      build-depends: d1\n    else\n      build-depends: d2\n"
+        "  else\n    build-depends: d3\n"
+    )
+    assert conds["d2"] == "(flag(a)) && (not (flag(b)))"
+    assert conds["d3"] == "not (flag(a))"
+
+
+def test_sublibrary_brace_group_marks_all_used():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base, n:{a, b}\n\n"
+        "library a\n  build-depends: dep-a\nlibrary b\n  build-depends: dep-b\n"
+        "library c\n  build-depends: dep-c\n"
+    )
+    info = parse_cabal(text)
+    assert {s.name: s.used for s in info.sublibraries} == {"a": True, "b": True, "c": False}
+    assert set(_deps(info)) == {"base", "dep-a", "dep-b"}
+
+
+def test_external_qualified_dep_is_not_taken_for_local_sublibrary():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base, other:lib, other:{x, y}\n\n"
+        "library other\n  build-depends: dep-o\n"
+    )
+    info = parse_cabal(text)
+    assert set(_deps(info)) == {"base", "other"}
+    assert {s.name: s.used for s in info.sublibraries} == {"other": False}
+
+
+def test_executable_sublibrary_is_a_root_but_benchmark_and_test_are_not():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "library exe-helper\n  build-depends: dep-e\n"
+        "library bench-helper\n  build-depends: dep-b\n"
+        "library test-helper\n  build-depends: dep-t\n\n"
+        "executable tool\n  build-depends: base, n:exe-helper\n\n"
+        "benchmark bm\n  build-depends: base, n:bench-helper\n\n"
+        "test-suite ts\n  build-depends: base, n:test-helper\n"
+    )
+    info = parse_cabal(text)
+    used = {s.name: s.used for s in info.sublibraries}
+    assert used == {"exe-helper": True, "bench-helper": False, "test-helper": False}
+    assert set(_deps(info)) == {"base", "dep-e"}
+
+
+def test_sublibrary_modules_excluded_from_default_imports():
+    info = parse_cabal((FIX / "sublib.cabal").read_text())
+    assert info.exposed_modules == ["Data.Sublib"]
+    assert info.unconditional_modules == ["Data.Sublib"]
 
 
 def test_flags():

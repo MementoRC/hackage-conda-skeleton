@@ -8,13 +8,17 @@ source-repository, and `if`/`else` nesting (recorded as condition strings).
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
+_ELIF_RE = re.compile(r"^(?:elif|else\s+if)\b\s*(.*)$", re.IGNORECASE)
 _ELSE_RE = re.compile(r"^else\b", re.IGNORECASE)
-_DEP_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::[A-Za-z0-9_-]+)?\s*(.*)$", re.DOTALL)
-_DEP_REF_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::([A-Za-z0-9_-]+))?")
+# `pkg`, `pkg:lib` or `pkg:{libA, libB}`, then the version constraint
+_DEP_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::(\{[^}]*\}|[A-Za-z0-9_-]+))?\s*(.*)$", re.DOTALL
+)
 _SUBLIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _PKGCONFIG_RE = re.compile(r"^([^\s<>=^,]+)")
 
@@ -93,7 +97,7 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
     """Fields of a stanza body as (key, value, conditions)."""
     out: list[tuple[str, str, tuple[str, ...]]] = []
     stack: list[tuple[int, str]] = []
-    popped: dict[int, str] = {}
+    chains: dict[int, list[str]] = {}  # indent -> predicates of the open if/elif chain
     cur: list = []  # [key, indent, parts, conds] or empty
 
     def flush() -> None:
@@ -109,15 +113,26 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
             continue
         flush()
         while stack and ind <= stack[-1][0]:
-            i, c = stack.pop()
-            popped[i] = c
+            stack.pop()
+        for deeper in [i for i in chains if i > ind]:
+            del chains[deeper]  # a nested chain ends with its block
         m = _IF_RE.match(s)
         if m:
-            stack.append((ind, m.group(1).strip()))
+            pred = m.group(1).strip()
+            chains[ind] = [pred]
+            stack.append((ind, pred))
+            continue
+        m = _ELIF_RE.match(s)
+        if m:
+            pred = m.group(1).strip()
+            prior = chains.get(ind, ["?"])
+            chains[ind] = [*prior, pred]
+            stack.append((ind, f"({pred}) && {_negate(prior)}"))
             continue
         if _ELSE_RE.match(s):
-            stack.append((ind, "not (" + popped.get(ind, "?") + ")"))
+            stack.append((ind, _negate(chains.pop(ind, ["?"]))))
             continue
+        chains.pop(ind, None)
         m = _FIELD_RE.match(s)
         if m:
             parts = [m.group(2)] if m.group(2) else []
@@ -142,15 +157,41 @@ def _expand(entries, commons, _seen: tuple[str, ...] = ()):
     return out
 
 
+def _negate(preds: list[str]) -> str:
+    """Negation of "any of these predicates holds"."""
+    if len(preds) == 1:
+        return f"not ({preds[0]})"
+    return "not (" + " || ".join(f"({p})" for p in preds) + ")"
+
+
 def _split_commas(value: str) -> list[str]:
-    return [p.strip() for p in value.replace("\n", " ").split(",") if p.strip()]
+    """Split on commas outside `{...}`, so `pkg:{a, b}` stays one item."""
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in value.replace("\n", " "):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
 
 
 def _cond(conds: tuple[str, ...]) -> str | None:
-    return " && ".join(conds) if conds else None
+    """Conjunction of nested conditions; each is parenthesised so `||` keeps its scope."""
+    if len(conds) > 1:
+        return " && ".join(f"({c})" for c in conds)
+    return conds[0] if conds else None
 
 
-def _parse_deps(entries, self_name: str) -> list[Dep]:
+def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[Dep]:
+    """Dependencies, leaving out the package itself and bare references to its sublibraries."""
     found: dict[str, Dep] = {}
     for key, value, conds in entries:
         if key != "build-depends":
@@ -160,9 +201,11 @@ def _parse_deps(entries, self_name: str) -> list[Dep]:
             if not m or m.group(1) == self_name:
                 continue
             name = m.group(1)
+            if m.group(2) is None and name in local:
+                continue
             cond = _cond(conds)
             if name not in found:
-                found[name] = Dep(name, m.group(2).strip(), cond)
+                found[name] = Dep(name, m.group(3).strip(), cond)
             elif cond is None:
                 found[name].condition = None
             elif found[name].condition is not None and found[name].condition != cond:
@@ -177,22 +220,24 @@ def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
         if key != "build-depends":
             continue
         for item in _split_commas(value):
-            m = _DEP_REF_RE.match(item)
+            m = _DEP_RE.match(item)
             if not m:
                 continue
-            pkg, sub = m.groups()
-            if sub is None and pkg in known:
-                refs.add(pkg)
-            elif sub in known and pkg == self_name:
-                refs.add(sub)
+            pkg, qual = m.group(1), m.group(2)
+            if qual is None:
+                if pkg in known:
+                    refs.add(pkg)
+            elif pkg == self_name:
+                names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
+                refs.update(n.strip() for n in names if n.strip() in known)
     return refs
 
 
-def _used_sublibs(main_entries, subs: dict[str, list], self_name: str) -> set[str]:
-    """Sublibraries reachable from the main library's build-depends."""
+def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[str]:
+    """Sublibraries reachable from the root components' build-depends."""
     known = set(subs)
     used: set[str] = set()
-    todo = _sublib_refs(main_entries, self_name, known)
+    todo = _sublib_refs(root_entries, self_name, known)
     while todo:
         name = todo.pop()
         if name in used:
@@ -224,6 +269,7 @@ def parse_cabal(text: str) -> CabalInfo:
     commons: dict[str, list] = {}
     library: list = []
     sublibs: dict[str, list] = {}
+    executables: list[list] = []
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     for header, body in _blocks(text):
@@ -244,6 +290,8 @@ def parse_cabal(text: str) -> CabalInfo:
             sublibs[words[1]] = _entries(body)
             if not _SUBLIB_NAME_RE.match(words[1]):
                 unsafe.add(words[1])
+        elif kind == "executable" and len(words) > 1:
+            executables.append(_entries(body))
         elif kind == "flag" and len(words) > 1:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
@@ -282,13 +330,18 @@ def parse_cabal(text: str) -> CabalInfo:
 
     entries = _expand(library, commons)
     sub_entries = {n: _expand(e, commons) for n, e in sublibs.items()}
-    used = _used_sublibs(entries, sub_entries, info.name) | unsafe  # never strip an unsafe name
+    # Reachability roots: the main library plus every executable. build.sh runs a plain
+    # `Setup configure`/`build` with no --disable-executables, so Cabal configures and builds
+    # executables and demands the sublibraries they use. Tests and benchmarks are not enabled
+    # by default, so they are not roots (which is what strips e.g. a benchmarks-only sublibrary).
+    exe_entries = [x for e in executables for x in _expand(e, commons)]
+    roots = entries + exe_entries
+    used = _used_sublibs(roots, sub_entries, info.name) | unsafe  # never strip an unsafe name
     for n, e in sub_entries.items():
-        deps = [d for d in _parse_deps(e, info.name) if d.name not in sublibs]
-        info.sublibraries.append(Sublibrary(n, deps, n in used))
+        info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))
     # deps of used sublibraries are recipe deps; unused ones are stripped at build time
     used_entries = [x for n in sub_entries if n in used for x in sub_entries[n]]
-    info.deps = [d for d in _parse_deps(entries + used_entries, info.name) if d.name not in sublibs]
+    info.deps = _parse_deps(entries + used_entries, info.name, sublibs)
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []
@@ -302,7 +355,9 @@ def parse_cabal(text: str) -> CabalInfo:
             libs.extend(x for x in re.split(r"[,\s]+", value) if x)
         elif key == "c-sources":
             info.c_sources.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
-        elif key == "exposed-modules":
+    # smoke-test imports: only the main library's modules (sublibraries may not be importable)
+    for key, value, conds in entries:
+        if key == "exposed-modules":
             mods.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
     info.pkgconfig = _unique(pc)
     info.extra_libraries = _unique(libs)
