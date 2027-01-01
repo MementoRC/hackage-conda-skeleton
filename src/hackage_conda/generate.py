@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import textwrap
 import unicodedata
 from pathlib import Path
@@ -47,6 +48,7 @@ def _env() -> Environment:
         autoescape=False,
     )
     env.filters["yq"] = yq
+    env.filters["sh"] = shlex.quote
     return env
 
 
@@ -126,6 +128,32 @@ def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
     for f in info.flags:
         if f.manual or vals[f.name] != f.default:
             out.append(f"-f {f.name}" if vals[f.name] else f"-f-{f.name}")
+    return out
+
+
+_PKG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+_FLAG_ARG_RE = re.compile(r"-f\s*[+-]?[A-Za-z0-9_-]+")
+
+
+def validate_identifiers(name: str, version: str) -> None:
+    """Reject package names and versions outside the Cabal grammar; they end up in shell commands."""
+    if not _PKG_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid cabal package name {name!r}: expected [A-Za-z0-9-]+")
+    if not _VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid package version {version!r}: expected digits and dots")
+
+
+def shell_flag_args(args: list[str]) -> list[str]:
+    """Validate `-f` arguments against the Cabal flag grammar and quote each word for the shell."""
+    out: list[str] = []
+    for arg in args:
+        arg = arg.strip()
+        if not _FLAG_ARG_RE.fullmatch(arg):
+            raise ValueError(
+                f"invalid cabal flag argument {arg!r}: expected -f[+-]NAME with NAME in [A-Za-z0-9_-]+"
+            )
+        out.append(" ".join(shlex.quote(word) for word in arg.split()))
     return out
 
 
@@ -232,6 +260,7 @@ def render_package(
     vendored = vendored or {}
     flag_vals = resolve_flags(info, ov, c_libs)
     hs_name = info.name
+    validate_identifiers(hs_name, version)
     under = hs_name.replace("-", "_")
     test_file = f"test_{under}.sh"
     test = ov.get("test", {})
@@ -264,18 +293,21 @@ def render_package(
         if dropped
         else ""
     )
-    flags = flag_args(info, ov, flag_vals)
+    flags = shell_flag_args(flag_args(info, ov, flag_vals))
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
         flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
     vendored_libs = vendored_system_libs(info, c_libs, vendored)
+    # dir names come from the tarball: quote them for the shell, end option parsing with `--`
     auto_pre_build = "\n".join(
-        f"# vendored C {pkg} must not be used; rename so any accidental use fails\nmv {d} {d}.unused"
+        f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
+        f"mv -- {shlex.quote(d)} {shlex.quote(d + '.unused')}"
         for pkg, d in vendored_libs
     )
     vendored_comment = ""
     if vendored:
-        paths = [p for ps in vendored.values() for p in ps]
+        # escape control characters (newlines) so a path cannot end the comment line
+        paths = [p.encode("unicode_escape").decode("ascii") for ps in vendored.values() for p in ps]
         vendored_comment = (
             "TODO: vendored C code, review license_file and the license expression: "
             + ", ".join(paths)
@@ -307,6 +339,7 @@ def render_package(
     ctx = {
         "pkg_name": f"haskell-{hs_name.lower()}",
         "hs_name": hs_name,
+        "cabal_file": f"{hs_name}.cabal",
         "version": version,
         "ghc_version": GHC_VERSION,
         "sha256": PLACEHOLDER_SHA if placeholder_hashes else sha256,

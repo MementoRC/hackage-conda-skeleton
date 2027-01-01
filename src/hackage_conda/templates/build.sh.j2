@@ -25,12 +25,14 @@ else
   fi
 fi
 
-cp hackage-revision/<<hs_name>>.cabal <<hs_name>>.cabal
+{% if not patches %}
+cp hackage-revision/<<cabal_file|sh>> <<cabal_file|sh>>
+{% endif %}
 {% for sub in unused_sublibs %}
 
-# drop sublibrary <<sub.name>>: not used by the main library (needs <<sub.needs>>)
-awk '{ sub(/\r$/, "") } /^[^ \t]/ && !/^--/ {skip = (tolower($1) == "library" && $2 == "<<sub.name>>")} !skip' <<hs_name>>.cabal > <<hs_name>>.cabal.tmp || { echo "awk failed dropping sublibrary <<sub.name>>" >&2; exit 1; }
-mv <<hs_name>>.cabal.tmp <<hs_name>>.cabal
+# drop sublibrary <<sub.name>>: not needed by the library or executables (needs <<sub.needs>>)
+awk '{ sub(/\r$/, "") } /^[^ \t]/ && !/^--/ {skip = (tolower($1) == "library" && $2 == "<<sub.name>>")} !skip' <<cabal_file|sh>> > <<(cabal_file ~ ".tmp")|sh>> || { echo "awk failed dropping sublibrary <<sub.name>>" >&2; exit 1; }
+mv <<(cabal_file ~ ".tmp")|sh>> <<cabal_file|sh>>
 {% endfor %}
 
 printf 'import Distribution.Simple\nmain = defaultMain\n' > Setup.hs
