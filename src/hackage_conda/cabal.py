@@ -72,7 +72,7 @@ class CabalInfo:
     extra_libraries: list[str] = field(default_factory=list)
     exposed_modules: list[str] = field(default_factory=list)
     c_sources: list[tuple[str, str | None]] = field(default_factory=list)
-    # (path, condition) for every source/include path of an active component and the package
+    # (path, condition) for every source/include path of an active component
     source_refs: list[tuple[str, str | None]] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
@@ -438,9 +438,6 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
             info.c_sources.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
         if key in _PATH_KEYS:
             info.source_refs.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
-    info.source_refs.extend(
-        (x, None) for x in re.split(r"[,\s]+", " ".join(fields.get("extra-source-files", []))) if x
-    )
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:
         if key == "exposed-modules":

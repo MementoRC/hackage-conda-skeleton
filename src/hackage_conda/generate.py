@@ -182,7 +182,7 @@ def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
 
 
 def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
-    """True if an active component or the package may still use a path under vendored dir `d`.
+    """True if an active component may still use a path under vendored dir `d`.
 
     Over-keeping is safe: only a reference whose condition is false on every platform with the
     resolved flags is ignored; unevaluable conditions and globs count as references.

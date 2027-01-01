@@ -203,16 +203,19 @@ def test_vendored_dir_kept_when_library_still_references_it():
     assert "# vendored zlib/ kept: a component still references paths under it\n" in sh
 
 
-def test_vendored_dir_kept_for_conditional_and_extra_source_refs():
+def test_vendored_dir_kept_for_conditional_refs():
     cabal = ZLIB_EXE_ONLY.replace(
         "  c-sources: zlib/compat.c\n  include-dirs: zlib\n",
         "  if os(windows)\n    cxx-sources: zlib/x.cc\n",
     )
     assert "zlib.unused" not in _render(cabal, {"zlib": ["zlib/x.cc"]})
+
+
+def test_vendored_dir_in_extra_source_files_only_is_renamed():
     cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "").replace(
         "library", "extra-source-files: zlib/*.h\n\nlibrary"
     )
-    assert "zlib.unused" not in _render(cabal, {"zlib": ["zlib/a.h"]})
+    assert "mv -- zlib zlib.unused\n" in _render(cabal, {"zlib": ["zlib/a.h"]})
 
 
 def test_vendored_dir_renamed_when_no_reference_remains():
