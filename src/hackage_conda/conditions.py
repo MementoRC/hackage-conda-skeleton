@@ -1,6 +1,6 @@
 """Evaluate cabal `if` conditions for a flag assignment on each target platform.
 
-Supports flag(x), os(x), arch(x), impl(ghc [range]), `!`/`not`, `&&`, `||`,
+Supports flag(x), os(x), arch(x), impl(ghc [range]), `!`, `&&`, `||`,
 parentheses and true/false. Anything else raises CondError so callers can fall
 back to a TODO.
 
@@ -21,19 +21,20 @@ ARCHES = ("x86_64", "aarch64")
 _SELECTOR_NAMES = {"linux": "linux", "osx": "osx", "windows": "win"}
 _OPCHARS = r"!#$%&*+/<=>?@\\^|~-"
 _WS = " \t"  # Cabal whitespace: only space and tab
+# Cabal keywords and boolean literals are exact (case-sensitive) tokens.
 _TOKEN = re.compile(
-    rf"[ \t]*(?:([{_OPCHARS}]+|\(|\))|(not)(?![\w-])"
-    r"|(flag|os|arch|impl)[ \t]*\(|(true|false)(?![\w-]))",
-    re.IGNORECASE,
+    rf"[ \t]*(?:([{_OPCHARS}]+|\(|\))"
+    r"|(flag|os|arch|impl)[ \t]*\(|(true|True|false|False)(?![\w-]))",
 )
 _OUTER_OPS = frozenset({"||", "&&", "!"})
-_IMPL_RE = re.compile(r"^([\w-]+)[ \t]*(.*)$", re.DOTALL)
+_IMPL_RE = re.compile(r"^([A-Za-z0-9]+)[ \t]*(.*)$", re.DOTALL)
+_OS_ALIASES = {"mingw32": "windows", "win32": "windows", "darwin": "osx"}
 _IDENT_ARG = re.compile(r"[ \t]*([\w.-]+)[ \t]*\)")
 _NUM = r"(?:0|[1-9][0-9]{0,8})"
 _RANGE_TOKEN = re.compile(
     r"[ \t]*(\(|\)|-any(?![\w-])|-none(?![\w-])"
     rf"|[{_OPCHARS}]+"
-    rf"|{_NUM}(?:\.{_NUM})*(?:\.[ \t]*\*(?![{_OPCHARS}])|(?:-[A-Za-z0-9]+)*)(?![\w.]))",
+    rf"|{_NUM}(?:\.{_NUM})*(?:\.[ \t]*\*(?![{_OPCHARS}])|(?:-[^\W_]+)*)(?![\w.]))",
 )
 _RANGE_OPS = frozenset({"||", "&&", "^>=", ">=", "<=", "==", "<", ">"})
 _MAX_RANGE_DEPTH = 50
@@ -71,9 +72,7 @@ def _tokens(text: str) -> list[tuple[str, object]]:
                 raise CondError(f"cannot parse condition: {text!r}")
             out.append((tok, None))
         elif m.group(2):
-            out.append(("!", None))
-        elif m.group(3):
-            kind = m.group(3).lower()
+            kind = m.group(2)
             if kind == "impl":
                 arg, pos = _balanced_arg(text, pos)
             else:
@@ -83,7 +82,7 @@ def _tokens(text: str) -> list[tuple[str, object]]:
                 arg, pos = am.group(1), am.end()
             out.append((kind, arg))
         else:
-            out.append(("const", m.group(4).lower() == "true"))
+            out.append(("const", m.group(3) in ("true", "True")))
     return out
 
 
@@ -184,7 +183,7 @@ class _RangeParser:
 
 def _impl(arg: str) -> bool:
     m = _IMPL_RE.match(arg.strip(_WS))
-    if not m:
+    if not m or m.group(1).isdigit():
         raise CondError(f"malformed impl() argument: {arg!r}")
     rest = m.group(2).strip(_WS)
     # Cabal parses the range for every compiler name; only ghc can be true here.
@@ -248,23 +247,20 @@ class _Parser:
         if kind == "const":
             return bool(arg)
         if kind in ("flag", "os", "arch", "impl"):
-            return self._call(kind, str(arg).lower())
+            return self._call(kind, str(arg))
         raise CondError(f"unexpected token {kind!r}")
 
     def _call(self, kind: str, arg: str) -> bool:
+        if kind == "impl":
+            return _impl(arg)
+        arg = arg.lower()
         if kind == "flag":
             if arg not in self.flags:
                 raise CondError(f"unknown flag {arg}")
             return self.flags[arg]
         if kind == "os":
-            return (
-                arg == self.os_name
-                or (self.os_name == "osx" and arg == "darwin")
-                or (self.os_name == "windows" and arg == "mingw32")
-            )
-        if kind == "arch":
-            return arg == self.arch
-        return _impl(arg)
+            return _OS_ALIASES.get(arg, arg) == self.os_name
+        return arg == self.arch
 
 
 def condition_oses(cond: str, flags: dict[str, bool]) -> frozenset[str]:

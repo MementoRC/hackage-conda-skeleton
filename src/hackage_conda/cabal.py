@@ -17,6 +17,14 @@ _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
 _ELIF_RE = re.compile(r"^(?:elif|else\s+if)\b\s*(.*)$", re.IGNORECASE)
 _ELSE_RE = re.compile(r"^else\b", re.IGNORECASE)
+# Cabal lexer: `--` at the start of a token (start, after whitespace or `)`) is a comment
+_TRAILING_COMMENT_RE = re.compile(r"(?:^|(?<=[\s)]))--.*$")
+
+
+def _predicate(text: str) -> str:
+    return _TRAILING_COMMENT_RE.sub("", text).strip()
+
+
 # `pkg`, `pkg:lib` or `pkg:{libA, libB}`, then the version constraint
 _DEP_RE = re.compile(
     r"^([A-Za-z0-9][A-Za-z0-9-]*)(?::(\{[^}]*\}|[A-Za-z0-9_-]+))?\s*(.*)$", re.DOTALL
@@ -136,13 +144,13 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
             del chains[deeper]  # a nested chain ends with its block
         m = _IF_RE.match(s)
         if m:
-            pred = m.group(1).strip()
+            pred = _predicate(m.group(1))
             chains[ind] = [pred]
             stack.append((ind, pred))
             continue
         m = _ELIF_RE.match(s)
         if m:
-            pred = m.group(1).strip()
+            pred = _predicate(m.group(1))
             prior = chains.get(ind, ["?"])
             chains[ind] = [*prior, pred]
             stack.append((ind, f"({pred}) && {_negate(prior)}"))
@@ -178,8 +186,8 @@ def _expand(entries, commons, _seen: tuple[str, ...] = ()):
 def _negate(preds: list[str]) -> str:
     """Negation of "any of these predicates holds"."""
     if len(preds) == 1:
-        return f"not ({preds[0]})"
-    return "not (" + " || ".join(f"({p})" for p in preds) + ")"
+        return f"!({preds[0]})"
+    return "!(" + " || ".join(f"({p})" for p in preds) + ")"
 
 
 def _split_commas(value: str) -> list[str]:
