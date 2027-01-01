@@ -64,8 +64,8 @@ def test_description_leading_separator_and_haddock_stripped():
 def test_unused_sublibrary_is_stripped_in_build_sh():
     sh = _sublib()["build.sh"]
     assert (
-        "# drop sublibrary benchmarks-O2: not used by the main library (needs base, random, tasty)"
-        in sh
+        "# drop sublibrary benchmarks-O2: not needed by the library or executables"
+        " (needs base, random, tasty)" in sh
     )
     assert '$2 == "benchmarks-O2"' in sh
     assert sh.index("cp hackage-revision/sublib.cabal") < sh.index("# drop sublibrary")
@@ -284,6 +284,66 @@ def test_overrides_patches_skip_and_unknown_key(tmp_path):
     bad.write_text("nonsense: 1\n")
     with pytest.raises(ValueError, match="unknown override keys"):
         load_overrides(bad)
+
+
+def test_patches_apply_after_revision_copy():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    ov = {"patches": ["patches/0001-x.patch", "patches/0002-y.patch"]}
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", ov)
+    recipe = files["recipe.yaml"]
+    tarball, revision = recipe.split("  - url: ")[1:]
+    # patches ride on the revision source, which is fetched last, so the revision cannot clobber them
+    assert "patches:" not in tarball
+    assert "patches:\n      - patches/0001-x.patch\n      - patches/0002-y.patch\n" in revision
+    assert "target_directory" not in revision
+    assert "cp hackage-revision" not in files["build.sh"]
+
+
+def test_no_patches_keeps_revision_copy_layout():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", {})
+    assert "patches:" not in files["recipe.yaml"]
+    assert "target_directory: hackage-revision" in files["recipe.yaml"]
+    assert "cp hackage-revision/async.cabal async.cabal\n" in files["build.sh"]
+
+
+@pytest.mark.parametrize("name", ["a b", "a;id", "a$(id)", "a'b", "-a", "a.b", "a\nb", ""])
+def test_invalid_package_name_rejected(name):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    info.name = name
+    with pytest.raises(ValueError, match="invalid cabal package name"):
+        render_package(info, "1", "d" * 64, 0, "", {})
+
+
+def test_invalid_version_rejected():
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match="invalid package version"):
+        render_package(info, "1; id", "d" * 64, 0, "", {})
+
+
+@pytest.mark.parametrize("flag", ["-f x;id", "-f$(id)", "-f 'a b'", "-f", "-f-a b", "--x"])
+def test_invalid_flag_override_rejected(flag):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match="invalid cabal flag argument"):
+        render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
+
+
+def test_valid_flag_forms_pass_through_unquoted():
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    ov = {"flags": ["-f-a_b", "-f c-d", "-f+e", "-f -g"]}
+    sh = render_package(info, "1", "d" * 64, 0, "", ov)["build.sh"]
+    assert "  -f-a_b -f c-d -f+e -f -g \\\n" in sh
+
+
+def test_vendored_dir_names_are_shell_quoted():
+    info = parse_cabal(
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n  extra-libraries: z\n"
+    )
+    vendored = {"zlib dir;$(id)\nx": ["zlib dir;$(id)\nx/a.c"]}
+    files = render_package(info, "1", "d" * 64, 0, "", {}, vendored=vendored)
+    assert "mv -- 'zlib dir;$(id)\nx' 'zlib dir;$(id)\nx.unused'\n" in files["build.sh"]
+    comment = next(ln for ln in files["recipe.yaml"].splitlines() if "vendored C code" in ln)
+    assert "zlib dir;$(id)\\nx" in comment  # newline escaped, comment stays on one line
 
 
 def test_parse_spec():

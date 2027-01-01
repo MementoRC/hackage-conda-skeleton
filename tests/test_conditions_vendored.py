@@ -157,7 +157,7 @@ def test_vendored_todo_and_system_lib_rename():
     assert "cbits/crc32.c, xxHash-0.8.3/xxhash.h" in recipe
     assert (
         "# vendored C zlib must not be used; rename so any accidental use fails\n"
-        "mv cbits cbits.unused\n"
+        "mv -- cbits cbits.unused\n"
     ) in sh
     assert "xxHash-0.8.3.unused" not in sh
 
