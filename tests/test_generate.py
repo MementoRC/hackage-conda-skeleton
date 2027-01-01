@@ -356,11 +356,16 @@ def test_valid_package_name_accepted(name):
     render_package(info, "1", "d" * 64, 0, "", {})
 
 
+def _flag_lines(sh):
+    """All emitted configure lines that carry -f flag arguments."""
+    return [ln for ln in sh.splitlines() if ln.startswith("  -f")]
+
+
 def test_valid_flag_forms_render_canonically():
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
     ov = {"flags": ["-f-a_b", "-f c-d", "-f+e", "-f -g"]}
     sh = render_package(info, "1", "d" * 64, 0, "", ov)["build.sh"]
-    assert "  -f-a_b -f c-d -f e -f-g \\\n" in sh
+    assert _flag_lines(sh) == ["  -f-a_b -f c-d -f e -f-g \\"]
 
 
 @pytest.mark.parametrize(
@@ -378,7 +383,7 @@ def test_grouped_flag_forms_parse_and_render(flags):
     assert parse_flag_overrides(flags) == [("debug", True), ("feature", False)]
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
     sh = render_package(info, "1", "d" * 64, 0, "", {"flags": flags})["build.sh"]
-    assert "  -f debug -f-feature \\\n" in sh
+    assert _flag_lines(sh) == ["  -f debug -f-feature \\"]
 
 
 def test_single_flag_forms():
