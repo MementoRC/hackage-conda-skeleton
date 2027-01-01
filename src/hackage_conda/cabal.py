@@ -251,6 +251,11 @@ def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[st
     return used
 
 
+def is_c_lib_flag(name: str) -> bool:
+    """Flags the system-C-lib rule targets: `pkg-config` and `bundled-c-*`."""
+    return name == "pkg-config" or name.startswith("bundled-c-")
+
+
 def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
     """Conservative pruning: None keeps the component, else the manual flags the decision used.
 
@@ -367,7 +372,14 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
     info.homepage = one("homepage")
 
     # Only manual flags have a definite value for pruning (override, else default).
-    manual_vals = {f.name: f.default for f in info.flags if f.manual}
+    # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.
+    overridden = {n.lower() for n, _ in flag_overrides}
+    rule_active = any(f.name == "pkg-config" for f in info.flags)
+    manual_vals = {
+        f.name: f.default
+        for f in info.flags
+        if f.manual and not (rule_active and is_c_lib_flag(f.name) and f.name not in overridden)
+    }
     manual_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in manual_vals)
 
     def live(raw: list) -> list:

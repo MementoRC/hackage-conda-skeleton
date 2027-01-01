@@ -103,7 +103,7 @@ def test_zlib_new_drops_clib_and_pins_manual_flags():
     assert "  homepage: https://github.com/haskell/zlib\n" in recipe
     assert (
         "  --package-db=clear --package-db=global \\\n"
-        "  -f pkg-config -f-bundled-c-zlib -f-non-blocking-ffi \\\n"
+        "  -f-bundled-c-zlib -f-non-blocking-ffi -f pkg-config \\\n"
     ) in sh
     assert "# manual cabal flags pinned explicitly" in sh
     configure_args = sh.split("./Setup configure")[1].split("--enable-library")[0]

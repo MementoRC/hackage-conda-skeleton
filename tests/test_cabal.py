@@ -308,7 +308,7 @@ def test_render_rejects_override_that_contradicts_parse_time_pruning():
         render_package(info, "1", "s", None, "r", {"flags": ["-f exe"]}, boot=set(), c_libs={})
 
 
-def test_render_rejects_c_lib_rule_flipping_pruning_flag():
+def test_c_lib_flippable_flag_keeps_component_and_renders():
     flag = "flag pkg-config\n  default: False\n  manual: True\n\n"
     text = _exe_text(flag, "  if !flag(pkg-config)\n    buildable: False\n")
     text = text.replace(
@@ -317,9 +317,9 @@ def test_render_rejects_c_lib_rule_flipping_pruning_flag():
         1,
     )
     info = parse_cabal(text)
-    assert info.pruned_flags == {"pkg-config": False}
-    with pytest.raises(ValueError, match="same overrides"):
-        render_package(info, "1", "s", None, "r", {}, boot=set(), c_libs={"z": "zlib"})
+    assert info.pruned_flags == {}
+    out = render_package(info, "1", "s", None, "r", {}, boot=set(), c_libs={"z": "zlib"})
+    assert "-f pkg-config" in out["build.sh"]
 
 
 def test_render_accepts_repeated_overrides_ending_at_parse_time_value():

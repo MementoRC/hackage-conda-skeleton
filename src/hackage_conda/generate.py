@@ -13,7 +13,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from . import mapping
-from .cabal import CabalInfo, Dep, parse_cabal
+from .cabal import CabalInfo, Dep, is_c_lib_flag, parse_cabal
 from .conditions import OSES, CondError, condition_oses, os_selector
 from .hackage import Hackage
 
@@ -110,10 +110,8 @@ def resolve_flags(info: CabalInfo, ov: dict, c_libs: dict) -> dict[str, bool]:
     mapped = any(c_libs.get(lib) for lib in info.pkgconfig + info.extra_libraries)
     if "pkg-config" in vals and mapped:
         for name in vals:
-            if name == "pkg-config":
-                vals[name] = True
-            elif name.startswith("bundled-c-"):
-                vals[name] = False
+            if is_c_lib_flag(name):
+                vals[name] = name == "pkg-config"
     for name, enabled in parse_flag_overrides(ov.get("flags", [])):
         if name in vals:
             vals[name] = enabled
@@ -148,10 +146,18 @@ def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
 
 
 def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[tuple[str, bool]]:
-    """Flag assignments: the parsed override list, else every manual flag and any flag moved off its default."""
-    if "flags" in ov:
-        return parse_flag_overrides(ov["flags"])
-    return [(f.name, vals[f.name]) for f in info.flags if f.manual or vals[f.name] != f.default]
+    """Effective assignments, sorted by name: every flag off its default or explicitly overridden,
+    plus every manual flag when there are no overrides."""
+    overrides = dict(parse_flag_overrides(ov.get("flags", [])))
+    pin_manual = "flags" not in ov
+    known = {f.name for f in info.flags}
+    out = {
+        f.name: vals[f.name]
+        for f in info.flags
+        if f.name in overrides or vals[f.name] != f.default or (pin_manual and f.manual)
+    }
+    out.update((n, on) for n, on in overrides.items() if n not in known)
+    return sorted(out.items())
 
 
 # Cabal grammar: components of alphanumerics, each with at least one letter, joined by single hyphens.
