@@ -410,7 +410,8 @@ def test_mixed_case_group_normalised_and_drives_condition():
     assert resolve_flags(info, ov, {}) == {"debug": True}
     sh = render_package(info, "1", "d" * 64, 0, "", ov)
     assert _flag_lines(sh["build.sh"]) == ["  -f debug -f-feature \\"]
-    assert "dbgdep" in sh["recipe.yaml"]
+    assert "    - haskell-dbgdep" in sh["recipe.yaml"]
+    assert "# conditional dep dbgdep dropped" not in sh["recipe.yaml"]
 
 
 def test_mixed_case_cabal_flag_declaration_lowercased():
@@ -420,9 +421,12 @@ def test_mixed_case_cabal_flag_declaration_lowercased():
     )
     assert [f.name for f in info.flags] == ["debug"]
     assert resolve_flags(info, {"flags": ["-f dEbUg"]}, {}) == {"debug": True}
-    sh = render_package(info, "1", "d" * 64, 0, "", {})["build.sh"]
-    assert "dbgdep" not in sh
-    assert _flag_lines(sh) == ["  -f-debug \\"]
+    on = render_package(info, "1", "d" * 64, 0, "", {"flags": ["-f dEbUg"]})
+    assert "    - haskell-dbgdep" in on["recipe.yaml"]
+    assert "# conditional dep dbgdep dropped" not in on["recipe.yaml"]
+    off = render_package(info, "1", "d" * 64, 0, "", {})
+    assert "    - haskell-dbgdep" not in off["recipe.yaml"]
+    assert _flag_lines(off["build.sh"]) == ["  -f-debug \\"]
 
 
 @pytest.mark.parametrize("tok", ["+-feature", "-+feature", "--feature", "+", "-", "++a"])
