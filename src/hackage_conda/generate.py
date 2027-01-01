@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -180,11 +181,38 @@ def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
     return [f"-f {shlex.quote(n)}" if on else f"-f-{shlex.quote(n)}" for n, on in assignments]
 
 
+def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
+    """True if an active component may still use a path under vendored dir `d`.
+
+    Over-keeping is safe: only a reference whose condition is false on every platform with the
+    resolved flags is ignored; unevaluable conditions and globs count as references.
+    """
+    for path, cond in info.source_refs:
+        p = path.strip("\"'")
+        while p.startswith("./"):
+            p = p[2:]
+        if not p or not fnmatch.fnmatchcase(d, p.split("/", 1)[0]):
+            continue
+        if cond is not None:
+            try:
+                if condition_oses(cond, flags) == frozenset():
+                    continue
+            except CondError:
+                pass
+        return True
+    return False
+
+
 def vendored_system_libs(
-    info: CabalInfo, c_libs: dict, vendored: dict[str, list[str]]
-) -> list[tuple[str, str]]:
-    """(conda package, dir) for vendored dirs that bundle a C lib we take from conda instead."""
+    info: CabalInfo,
+    c_libs: dict,
+    vendored: dict[str, list[str]],
+    flags: dict[str, bool],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(rename, kept): (conda package, dir) for vendored dirs that bundle a C lib we take from
+    conda instead; `kept` are those an active component still references, so stay in place."""
     out: list[tuple[str, str]] = []
+    kept: list[tuple[str, str]] = []
     for lib in info.pkgconfig + info.extra_libraries:
         pkg = c_libs.get(lib)
         if not pkg:
@@ -195,9 +223,13 @@ def vendored_system_libs(
                 path.startswith(d + "/") and cond and "bundled" in cond
                 for path, cond in info.c_sources
             )
-            if (named or bundled_src) and (pkg, d) not in out:
+            if not (named or bundled_src) or (pkg, d) in out or (pkg, d) in kept:
+                continue
+            if dir_still_referenced(info, d, flags):
+                kept.append((pkg, d))
+            else:
                 out.append((pkg, d))
-    return out
+    return out, kept
 
 
 def _map_c_libs(info: CabalInfo, c_libs: dict) -> tuple[list[str], list[str]]:
@@ -329,13 +361,21 @@ def render_package(
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
         flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
-    vendored_libs = vendored_system_libs(info, c_libs, vendored)
+    # automatic flags left at default are solver-chosen at configure time: not safe to evaluate
+    pinned = {n for n, _ in flag_args(info, ov, flag_vals)}
+    fixed_flags = {f.name: flag_vals[f.name] for f in info.flags if f.manual or f.name in pinned}
+    vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
     # dir names come from the tarball: quote them for the shell, end option parsing with `--`
-    auto_pre_build = "\n".join(
+    pre_build = [
         f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
         f"mv -- {shlex.quote(d)} {shlex.quote(d + '.unused')}"
         for pkg, d in vendored_libs
-    )
+    ]
+    pre_build += [
+        f"# vendored {d.encode('unicode_escape').decode('ascii')}/ kept: a component still references paths under it"
+        for _, d in kept_libs
+    ]
+    auto_pre_build = "\n".join(pre_build)
     vendored_comment = ""
     if vendored:
         # escape control characters (newlines) so a path cannot end the comment line

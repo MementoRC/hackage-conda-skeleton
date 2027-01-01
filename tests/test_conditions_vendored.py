@@ -172,6 +172,69 @@ def test_vendored_todo_and_system_lib_rename():
     assert "xxHash-0.8.3.unused" not in sh
 
 
+ZLIB_EXE_ONLY = """\
+name: foo
+version: 1
+flag pkg-config
+  default: False
+  manual: True
+
+library
+  exposed-modules: Foo
+  build-depends: base
+  c-sources: zlib/compat.c
+  include-dirs: zlib
+
+executable foo-exe
+  build-depends: base
+  if flag(pkg-config)
+    pkgconfig-depends: zlib
+"""
+
+
+def _render(cabal: str, vendored: dict[str, list[str]]) -> str:
+    info = parse_cabal(cabal)
+    return render_package(info, "1", "a" * 64, 0, "", {}, vendored=vendored)["build.sh"]
+
+
+def test_vendored_dir_kept_when_library_still_references_it():
+    sh = _render(ZLIB_EXE_ONLY, {"zlib": ["zlib/compat.c"]})
+    assert "mv -- zlib zlib.unused" not in sh
+    assert "# vendored zlib/ kept: a component still references paths under it\n" in sh
+
+
+def test_vendored_dir_kept_for_conditional_refs():
+    cabal = ZLIB_EXE_ONLY.replace(
+        "  c-sources: zlib/compat.c\n  include-dirs: zlib\n",
+        "  if os(windows)\n    cxx-sources: zlib/x.cc\n",
+    )
+    assert "zlib.unused" not in _render(cabal, {"zlib": ["zlib/x.cc"]})
+
+
+def test_vendored_dir_kept_when_ref_gated_by_unpinned_automatic_flag():
+    cabal = ZLIB_EXE_ONLY.replace(
+        "  c-sources: zlib/compat.c\n  include-dirs: zlib\n",
+        "  if flag(bundled)\n    c-sources: zlib/compat.c\n",
+    ).replace("library", "flag bundled\n  default: False\n  manual: False\n\nlibrary", 1)
+    sh = _render(cabal, {"zlib": ["zlib/compat.c"]})
+    assert "zlib.unused" not in sh
+    assert "# vendored zlib/ kept:" in sh
+
+
+def test_vendored_dir_in_extra_source_files_only_is_renamed():
+    cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "").replace(
+        "library", "extra-source-files: zlib/*.h\n\nlibrary"
+    )
+    assert "mv -- zlib zlib.unused\n" in _render(cabal, {"zlib": ["zlib/a.h"]})
+
+
+def test_vendored_dir_renamed_when_no_reference_remains():
+    cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "")
+    sh = _render(cabal, {"zlib": ["zlib/compat.c"]})
+    assert "mv -- zlib zlib.unused\n" in sh
+    assert "kept" not in sh
+
+
 def test_no_vendored_means_no_rename():
     info = parse_cabal(ZLIB_NEW)
     sh = render_package(info, "0.7.1.1", "a" * 64, 0, "", {})["build.sh"]
