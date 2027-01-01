@@ -6,7 +6,7 @@ import pytest
 
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
-from hackage_conda.generate import render_package, stub_modules
+from hackage_conda.generate import parse_flag_overrides, render_package, stub_modules
 from hackage_conda.overrides import load_overrides
 
 FIX = Path(__file__).parent / "fixtures"
@@ -324,10 +324,21 @@ def test_invalid_version_rejected():
         render_package(info, "1; id", "d" * 64, 0, "", {})
 
 
-@pytest.mark.parametrize("flag", ["-f x;id", "-f$(id)", "-f 'a b'", "-f", "-f-a b", "--x"])
-def test_invalid_flag_override_rejected(flag):
+@pytest.mark.parametrize(
+    ("flag", "token"),
+    [
+        ("-f x;id", "x;id"),
+        ("-f$(id)", r"\$\(id\)"),
+        ("-f 'a b;c'", "b;c"),
+        ("-f", "no flag names"),
+        ("--x", "--x"),
+        ("--flags=a,b", "a,b"),
+        ("-f a +", "'\\+'"),
+    ],
+)
+def test_invalid_flag_override_rejected(flag, token):
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
-    with pytest.raises(ValueError, match="invalid cabal flag argument"):
+    with pytest.raises(ValueError, match=f"invalid cabal flag.*{token}"):
         render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
 
 
@@ -345,11 +356,38 @@ def test_valid_package_name_accepted(name):
     render_package(info, "1", "d" * 64, 0, "", {})
 
 
-def test_valid_flag_forms_pass_through_unquoted():
+def test_valid_flag_forms_render_canonically():
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
     ov = {"flags": ["-f-a_b", "-f c-d", "-f+e", "-f -g"]}
     sh = render_package(info, "1", "d" * 64, 0, "", ov)["build.sh"]
-    assert "  -f-a_b -f c-d -f+e -f -g \\\n" in sh
+    assert "  -f-a_b -f c-d -f e -f-g \\\n" in sh
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["-f 'debug -feature'"],
+        ['-f "debug -feature"'],
+        ['--flags="debug -feature"'],
+        ["--flags=debug -feature"],
+        ["-f debug", "-f-feature"],
+        ["-f +debug -feature"],
+    ],
+)
+def test_grouped_flag_forms_parse_and_render(flags):
+    assert parse_flag_overrides(flags) == [("debug", True), ("feature", False)]
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    sh = render_package(info, "1", "d" * 64, 0, "", {"flags": flags})["build.sh"]
+    assert "  -f debug -f-feature \\\n" in sh
+
+
+def test_single_flag_forms():
+    assert parse_flag_overrides(["--flags=a", "-fb", "-f-c", "-f +d"]) == [
+        ("a", True),
+        ("b", True),
+        ("c", False),
+        ("d", True),
+    ]
 
 
 def test_vendored_dir_names_are_shell_quoted():

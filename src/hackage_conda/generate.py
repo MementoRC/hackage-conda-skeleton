@@ -95,7 +95,8 @@ def hs_dependencies(
     return deps
 
 
-_FLAG_OVERRIDE_RE = re.compile(r"^-f\s*([+-]?)([A-Za-z0-9_-]+)$")
+_FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
+_FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_-]+)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
 
 
@@ -113,30 +114,49 @@ def resolve_flags(info: CabalInfo, ov: dict, c_libs: dict) -> dict[str, bool]:
                 vals[name] = True
             elif name.startswith("bundled-c-"):
                 vals[name] = False
-    for raw in ov.get("flags", []):
-        if not isinstance(raw, str):
-            raise ValueError(f"invalid cabal flag argument {raw!r}: expected a string")
-        m = _FLAG_OVERRIDE_RE.match(raw.strip())
-        if m and m.group(2) in vals:
-            vals[m.group(2)] = m.group(1) != "-"
+    for name, enabled in parse_flag_overrides(ov.get("flags", [])):
+        if name in vals:
+            vals[name] = enabled
     return vals
 
 
-def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
-    """`-f` arguments: the override list verbatim, else every manual flag and any flag moved off its default."""
-    if "flags" in ov:
-        return list(ov["flags"])
-    out: list[str] = []
-    for f in info.flags:
-        if f.manual or vals[f.name] != f.default:
-            out.append(f"-f {f.name}" if vals[f.name] else f"-f-{f.name}")
+def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
+    """Parse `-f`/`--flags=` override strings (single or space-grouped) into (name, enabled) pairs."""
+    out: list[tuple[str, bool]] = []
+    for raw in raw_args:
+        if not isinstance(raw, str):
+            raise ValueError(f"invalid cabal flag argument {raw!r}: expected a string")
+        m = _FLAG_OPTION_RE.match(raw.strip())
+        if not m:
+            raise ValueError(
+                f"invalid cabal flag argument {raw!r}: expected -f FLAGS or --flags=FLAGS"
+            )
+        body = m.group(1).strip()
+        if len(body) >= 2 and body[0] == body[-1] and body[0] in "\"'":
+            body = body[1:-1]
+        tokens = body.split()
+        if not tokens:
+            raise ValueError(f"invalid cabal flag argument {raw!r}: no flag names given")
+        for tok in tokens:
+            tm = _FLAG_TOKEN_RE.fullmatch(tok)
+            if not tm:
+                raise ValueError(
+                    f"invalid cabal flag token {tok!r} in {raw!r}: expected [+-]NAME with NAME in [A-Za-z0-9_-]+"
+                )
+            out.append((tm.group(2), tm.group(1) != "-"))
     return out
+
+
+def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[tuple[str, bool]]:
+    """Flag assignments: the parsed override list, else every manual flag and any flag moved off its default."""
+    if "flags" in ov:
+        return parse_flag_overrides(ov["flags"])
+    return [(f.name, vals[f.name]) for f in info.flags if f.manual or vals[f.name] != f.default]
 
 
 # Cabal grammar: components of alphanumerics, each with at least one letter, joined by single hyphens.
 _PKG_NAME_RE = re.compile(r"[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)*")
 _VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
-_FLAG_ARG_RE = re.compile(r"-f\s*[+-]?[A-Za-z0-9_-]+")
 
 
 def validate_identifiers(name: str, version: str) -> None:
@@ -149,17 +169,9 @@ def validate_identifiers(name: str, version: str) -> None:
         raise ValueError(f"invalid package version {version!r}: expected digits and dots")
 
 
-def shell_flag_args(args: list[str]) -> list[str]:
-    """Validate `-f` arguments against the Cabal flag grammar and quote each word for the shell."""
-    out: list[str] = []
-    for arg in args:
-        arg = arg.strip()
-        if not _FLAG_ARG_RE.fullmatch(arg):
-            raise ValueError(
-                f"invalid cabal flag argument {arg!r}: expected -f[+-]NAME with NAME in [A-Za-z0-9_-]+"
-            )
-        out.append(" ".join(shlex.quote(word) for word in arg.split()))
-    return out
+def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
+    """Render assignments as canonical `-f NAME` / `-f-NAME`, shell-quoted."""
+    return [f"-f {shlex.quote(n)}" if on else f"-f-{shlex.quote(n)}" for n, on in assignments]
 
 
 def vendored_system_libs(
