@@ -44,15 +44,21 @@ jobs:
     name: "CI Success"
     runs-on: ubuntu-latest
     permissions: {}
-    needs: [ci]
+    needs: [ci, branch-policy]
     if: always()
     steps:
       - name: Check CI status
         env:
           RESULT: ${{ needs.ci.result }}
+          POLICY: ${{ needs.branch-policy.result }}
         run: |
           if [ "$RESULT" != "success" ]; then
             echo "CI failed: $RESULT"
+            exit 1
+          fi
+          # branch-policy is skipped for PRs not targeting main
+          if [ "$POLICY" != "success" ] && [ "$POLICY" != "skipped" ]; then
+            echo "Branch policy failed: $POLICY"
             exit 1
           fi
           echo "CI passed"
