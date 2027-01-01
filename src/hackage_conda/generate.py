@@ -361,7 +361,10 @@ def render_package(
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
         flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
-    vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, flag_vals)
+    # automatic flags left at default are solver-chosen at configure time: not safe to evaluate
+    pinned = {n for n, _ in flag_args(info, ov, flag_vals)}
+    fixed_flags = {f.name: flag_vals[f.name] for f in info.flags if f.manual or f.name in pinned}
+    vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
     # dir names come from the tarball: quote them for the shell, end option parsing with `--`
     pre_build = [
         f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
