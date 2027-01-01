@@ -10,6 +10,10 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  # Serialize runs for the same tag (dispatch vs tag push); never cancel a release midway.
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  cancel-in-progress: false
 jobs:
   release:
     # Dispatch only from main, so a modified workflow on another ref never gets write access.
@@ -80,6 +84,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
+            # Draft first so a failed upload never leaves a public, incomplete release.
             # Dispatch: gh creates the tag at main HEAD. Push: tag already exists.
-            gh release create "$TAG" dist/* --target "$(git rev-parse HEAD)" --generate-notes --title "$TAG"
+            gh release create "$TAG" dist/* --draft --target "$(git rev-parse HEAD)" --generate-notes --title "$TAG"
           fi
+          gh release edit "$TAG" --draft=false
