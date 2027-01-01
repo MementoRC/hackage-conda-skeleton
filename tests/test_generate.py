@@ -6,7 +6,12 @@ import pytest
 
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
-from hackage_conda.generate import parse_flag_overrides, render_package, stub_modules
+from hackage_conda.generate import (
+    parse_flag_overrides,
+    render_package,
+    resolve_flags,
+    stub_modules,
+)
 from hackage_conda.overrides import load_overrides
 
 FIX = Path(__file__).parent / "fixtures"
@@ -393,6 +398,37 @@ def test_single_flag_forms():
         ("c", False),
         ("d", True),
     ]
+
+
+def test_mixed_case_group_normalised_and_drives_condition():
+    assert parse_flag_overrides(["-f 'DEBUG -FEATURE'"]) == [("debug", True), ("feature", False)]
+    info = parse_cabal(
+        "name: foo\nversion: 1\nflag debug\n  default: False\n"
+        "library\n  build-depends: base\n  if flag(debug)\n    build-depends: dbgdep\n"
+    )
+    ov = {"flags": ["-f 'DEBUG -FEATURE'"]}
+    assert resolve_flags(info, ov, {}) == {"debug": True}
+    sh = render_package(info, "1", "d" * 64, 0, "", ov)
+    assert _flag_lines(sh["build.sh"]) == ["  -f debug -f-feature \\"]
+    assert "dbgdep" in sh["recipe.yaml"]
+
+
+def test_mixed_case_cabal_flag_declaration_lowercased():
+    info = parse_cabal(
+        "name: foo\nversion: 1\nflag Debug\n  default: False\n  manual: True\n"
+        "library\n  build-depends: base\n  if flag(DEBUG)\n    build-depends: dbgdep\n"
+    )
+    assert [f.name for f in info.flags] == ["debug"]
+    assert resolve_flags(info, {"flags": ["-f dEbUg"]}, {}) == {"debug": True}
+    sh = render_package(info, "1", "d" * 64, 0, "", {})["build.sh"]
+    assert "dbgdep" not in sh
+    assert _flag_lines(sh) == ["  -f-debug \\"]
+
+
+@pytest.mark.parametrize("tok", ["+-feature", "-+feature", "--feature", "+", "-", "++a"])
+def test_malformed_flag_token_rejected(tok):
+    with pytest.raises(ValueError, match="invalid cabal flag token"):
+        parse_flag_overrides([f"-f a {tok}"])
 
 
 def test_vendored_dir_names_are_shell_quoted():
