@@ -84,6 +84,16 @@ def test_zlib_flags_auto_resolved():
     assert forced["pkg-config"] is False
 
 
+@pytest.mark.parametrize(
+    "arg", ["-f 'bundled-c-zlib -pkg-config'", '--flags="bundled-c-zlib -pkg-config"']
+)
+def test_grouped_flags_seen_by_resolution(arg):
+    info = parse_cabal(ZLIB_NEW)
+    vals = resolve_flags(info, {"flags": [arg]}, {"z": "zlib"})
+    assert vals["bundled-c-zlib"] is True
+    assert vals["pkg-config"] is False
+
+
 def test_zlib_new_drops_clib_and_pins_manual_flags():
     info = parse_cabal(ZLIB_NEW)
     files = render_package(info, "0.7.1.1", "a" * 64, 0, "", {})
