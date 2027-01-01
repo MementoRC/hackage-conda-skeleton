@@ -346,11 +346,12 @@ def parse_cabal(text: str) -> CabalInfo:
         info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))
     # deps of used sublibraries are recipe deps; unused ones are stripped at build time
     used_entries = [x for n in sub_entries if n in used for x in sub_entries[n]]
-    info.deps = _parse_deps(entries + used_entries, info.name, sublibs)
+    # executables and foreign libraries are built too, so their deps and native metadata count
+    info.deps = _parse_deps(roots + used_entries, info.name, sublibs)
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []
-    for key, value, conds in entries + used_entries:
+    for key, value, conds in roots + used_entries:
         if key == "pkgconfig-depends":
             for item in _split_commas(value):
                 pm = _PKGCONFIG_RE.match(item)

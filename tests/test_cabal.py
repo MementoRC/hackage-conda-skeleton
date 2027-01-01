@@ -189,6 +189,20 @@ def test_executable_sublibrary_is_a_root_but_benchmark_and_test_are_not():
     assert set(_deps(info)) == {"base", "dep-e"}
 
 
+def test_executable_and_foreign_own_deps_and_native_metadata_collected():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "library helper\n  build-depends: dep-h\n\n"
+        "executable tool\n  build-depends: base, n:helper, optparse-applicative\n"
+        "  pkgconfig-depends: libexe >= 1\n  extra-libraries: exelib\n\n"
+        "foreign-library nfl\n  type: native-shared\n  build-depends: base, ffi-dep\n"
+    )
+    info = parse_cabal(text)
+    assert set(_deps(info)) == {"base", "dep-h", "optparse-applicative", "ffi-dep"}
+    assert info.pkgconfig == ["libexe"]
+    assert info.extra_libraries == ["exelib"]
+
+
 def test_foreign_library_sublibrary_is_a_root():
     text = (
         "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
