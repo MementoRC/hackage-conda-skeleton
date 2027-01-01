@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import textwrap
 import unicodedata
 from pathlib import Path
@@ -23,6 +24,13 @@ SHA_TODO = "  # TODO: fill in sha256"
 
 _PLAIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _./(),+-]*$")
 _URL_RE = re.compile(r"^https?://[^\s#]+$")
+_CABAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _validate_cabal_id(value: str, kind: str) -> str:
+    if not _CABAL_ID_RE.match(value):
+        raise ValueError(f"invalid Cabal {kind}: {value!r}")
+    return value
 
 
 def yq(value: str) -> str:
@@ -125,7 +133,8 @@ def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
     out: list[str] = []
     for f in info.flags:
         if f.manual or vals[f.name] != f.default:
-            out.append(f"-f {f.name}" if vals[f.name] else f"-f-{f.name}")
+            name = _validate_cabal_id(f.name, "flag name")
+            out.append(f"-f {shlex.quote(name)}" if vals[f.name] else shlex.quote(f"-f-{name}"))
     return out
 
 
@@ -270,7 +279,8 @@ def render_package(
         flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
     vendored_libs = vendored_system_libs(info, c_libs, vendored)
     auto_pre_build = "\n".join(
-        f"# vendored C {pkg} must not be used; rename so any accidental use fails\nmv {d} {d}.unused"
+        f"# vendored C {re.sub(r'[\\r\\n]+', ' ', pkg)} must not be used; rename so any accidental use fails\n"
+        f"mv -- {shlex.quote(d)} {shlex.quote(d + '.unused')}"
         for pkg, d in vendored_libs
     )
     vendored_comment = ""
@@ -304,6 +314,10 @@ def render_package(
     packages = test.get("packages", [hs_name])
     module = info.exposed_modules[0] if info.exposed_modules else "Prelude"
 
+    _validate_cabal_id(hs_name, "package name")
+    for s in info.sublibraries:
+        if not s.used:
+            _validate_cabal_id(s.name, "sublibrary name")
     ctx = {
         "pkg_name": f"haskell-{hs_name.lower()}",
         "hs_name": hs_name,

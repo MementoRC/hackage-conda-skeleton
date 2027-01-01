@@ -307,3 +307,32 @@ def test_cli_offline_writes_files(tmp_path):
     assert (root / "testing" / "test_hashable.sh").is_file()
     assert (root / "testing" / "Main.hs").is_file()
     assert "TODO: fill in sha256" in (root / "recipe.yaml").read_text()
+
+
+def test_vendored_mv_shell_quotes_and_escapes_comment_newlines():
+    info = parse_cabal(
+        "name: demo\nversion: 1.0.0\nlibrary\n  extra-libraries: z\n  c-sources: cbits/foo.c\n"
+    )
+    out = render_package(
+        info,
+        "1.0.0",
+        "a" * 64,
+        0,
+        "",
+        {},
+        c_libs={"z": "zlib"},
+        vendored={"zlib $(id)": ["zlib $(id)/foo.c"]},
+    )
+    assert "mv -- 'zlib $(id)' 'zlib $(id).unused'" in out["build.sh"]
+
+
+def test_rejects_unsafe_cabal_package_or_flag_identifier():
+    bad_pkg = parse_cabal("name: foo;id\nversion: 1.0\nlibrary\n")
+    with pytest.raises(ValueError, match="package name"):
+        render_package(bad_pkg, "1.0", "a" * 64, 0, "", {})
+
+    bad_flag = parse_cabal(
+        "name: demo\nversion: 1.0\nflag bad;id\n  manual: True\n  default: True\nlibrary\n"
+    )
+    with pytest.raises(ValueError, match="flag name"):
+        render_package(bad_flag, "1.0", "a" * 64, 0, "", {})
