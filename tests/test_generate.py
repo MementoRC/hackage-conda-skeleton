@@ -276,8 +276,11 @@ def test_unknown_c_lib_gets_todo_comment():
 def test_overrides_patches_skip_and_unknown_key(tmp_path):
     info = parse_cabal((FIX / "async.cabal").read_text())
     ov = {"patches": ["patches/0001-x.patch"], "skip_non_unix": True, "extra_run": ["libfoo"]}
-    recipe = render_package(info, "2.2.6", "c" * 64, 0, "", ov)["recipe.yaml"]
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", ov)
+    recipe = files["recipe.yaml"]
     assert "    patches:\n      - patches/0001-x.patch\n" in recipe
+    assert "re-apply any patch hunks targeting async.cabal" in files["build.sh"]
+    assert "for p in patches/0001-x.patch;" in files["build.sh"]
     assert "  skip:\n    - win\n" in recipe
     assert "    - libfoo\n" in recipe
     bad = tmp_path / "bad.yaml"

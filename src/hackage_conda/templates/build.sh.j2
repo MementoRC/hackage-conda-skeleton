@@ -26,6 +26,18 @@ else
 fi
 
 cp hackage-revision/<<hs_name>>.cabal <<hs_name>>.cabal
+{% if quoted_patches %}
+# re-apply any patch hunks targeting <<hs_name>>.cabal overwritten by the revision copy
+for p in <<quoted_patches|join(' ')>>; do
+  if [[ -f "${RECIPE_DIR}/${p}" ]]; then
+    awk '/^diff --git /{in_cabal = ($0 ~ /\/<<hs_name>>\.cabal([[:space:]]|$)/)} /^--- /{if (!in_cabal) in_cabal = ($0 ~ /\/<<hs_name>>\.cabal([[:space:]]|$)/)} in_cabal {print}' "${RECIPE_DIR}/${p}" > <<hs_name>>.cabal.patch
+    if [[ -s <<hs_name>>.cabal.patch ]]; then
+      patch -p1 < <<hs_name>>.cabal.patch
+    fi
+    rm -f <<hs_name>>.cabal.patch
+  fi
+done
+{% endif %}
 {% for sub in unused_sublibs %}
 
 # drop sublibrary <<sub.name>>: not used by the main library (needs <<sub.needs>>)

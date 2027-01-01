@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import textwrap
 import unicodedata
 from pathlib import Path
@@ -314,6 +315,7 @@ def render_package(
         "sha_todo": SHA_TODO if placeholder_hashes else "",
         "cabal_revision": "unknown" if revision is None else revision,
         "patches": ov.get("patches", []),
+        "quoted_patches": [shlex.quote(p) for p in ov.get("patches", [])],
         "skip_non_unix": bool(ov.get("skip_non_unix", False)),
         "hs_deps": hs_deps,
         "c_deps": c_deps,
