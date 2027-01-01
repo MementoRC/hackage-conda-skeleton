@@ -20,10 +20,16 @@ _TOKEN = re.compile(
     re.IGNORECASE,
 )
 _IMPL_RE = re.compile(r"^ghc(?![\w-])\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_IDENT_ARG = re.compile(r"\s*([\w.-]+)\s*\)")
+_OPCHARS = r"!#$%&*+/<=>?@\\^|~-"
+_NUM = r"(?:0|[1-9][0-9]{0,8})"
 _RANGE_TOKEN = re.compile(
-    r"\s*(\|\||&&|\^>=|>=|<=|==|<|>|\(|\)|\{|\}|,|-any(?![\w-])|-none(?![\w-])"
-    r"|\d+(?:\.\d+)*(?:\.\*)?)",
+    r"\s*(\(|\)|-any(?![\w-])|-none(?![\w-])"
+    rf"|[{_OPCHARS}]+"
+    rf"|{_NUM}(?:\.{_NUM})*(?:\.\s*\*(?![{_OPCHARS}])|(?:-[A-Za-z0-9]+)*)(?![\w.]))",
 )
+_RANGE_OPS = frozenset({"||", "&&", "^>=", ">=", "<=", "==", "<", ">"})
+_MAX_RANGE_DEPTH = 50
 
 
 class CondError(ValueError):
@@ -57,8 +63,15 @@ def _tokens(text: str) -> list[tuple[str, object]]:
         elif m.group(2):
             out.append(("!", None))
         elif m.group(3):
-            arg, pos = _balanced_arg(text, pos)
-            out.append((m.group(3).lower(), arg))
+            kind = m.group(3).lower()
+            if kind == "impl":
+                arg, pos = _balanced_arg(text, pos)
+            else:
+                am = _IDENT_ARG.match(text, pos)
+                if not am:
+                    raise CondError(f"malformed {kind}() argument: {text!r}")
+                arg, pos = am.group(1), am.end()
+            out.append((kind, arg))
         else:
             out.append(("const", m.group(4).lower() == "true"))
     return out
@@ -80,11 +93,18 @@ class _RangeParser:
         self.text = text
         self.toks: list[str] = []
         pos = 0
+        depth = 0
         while pos < len(text.rstrip()):
             m = _RANGE_TOKEN.match(text, pos)
             if not m:
                 raise CondError(f"unsupported impl constraint: {text!r}")
-            self.toks.append(m.group(1))
+            tok = m.group(1)
+            if tok[0] in _OPCHARS and tok not in _RANGE_OPS and tok not in ("-any", "-none"):
+                raise CondError(f"unsupported impl constraint: {text!r}")
+            depth += (tok == "(") - (tok == ")")
+            if depth > _MAX_RANGE_DEPTH:
+                raise CondError(f"impl constraint nested too deeply: {text[:40]!r}")
+            self.toks.append(tok)
             pos = m.end()
         self.i = 0
 
@@ -128,35 +148,19 @@ class _RangeParser:
         if tok in ("-any", "-none"):
             return tok == "-any"
         if tok in ("==", "^>=", ">=", "<=", "<", ">"):
-            return self._compare(tok)
+            return self._test(tok, self._next())
         raise CondError(f"unsupported impl constraint: {self.text!r}")
-
-    def _compare(self, op: str) -> bool:
-        if op in ("==", "^>=") and self._peek() == "{":
-            self.i += 1
-            return self._version_set(op)
-        return self._test(op, self._next())
-
-    def _version_set(self, op: str) -> bool:
-        result = False
-        while True:
-            result = self._test(op, self._next()) or result
-            tok = self._next()
-            if tok == "}":
-                return result
-            if tok != ",":
-                raise CondError(f"unsupported impl constraint: {self.text!r}")
 
     def _test(self, op: str, ver: str) -> bool:
         have = GHC_VERSION
-        if ver.endswith(".*"):
-            if op != "==":
-                raise CondError(f"unsupported impl constraint: {self.text!r}")
-            want = _version(ver[:-2])
-            return want <= have < (*want[:-1], want[-1] + 1)
         if not ver[0].isdigit():
             raise CondError(f"unsupported impl constraint: {self.text!r}")
-        want = _version(ver)
+        if ver.endswith("*"):
+            if op != "==":
+                raise CondError(f"unsupported impl constraint: {self.text!r}")
+            want = _version(ver[: ver.rindex(".")])
+            return want <= have < (*want[:-1], want[-1] + 1)
+        want = _version(ver.split("-", 1)[0])
         if op == "^>=":
             return want <= have < _upper_bound(want)
         return {
@@ -259,7 +263,10 @@ def condition_oses(cond: str, flags: dict[str, bool]) -> frozenset[str]:
     toks = _tokens(cond)
     result: set[str] = set()
     for os_name in OSES:
-        vals = {_Parser(toks, fl, os_name, arch).parse() for arch in ARCHES}
+        try:
+            vals = {_Parser(toks, fl, os_name, arch).parse() for arch in ARCHES}
+        except RecursionError as exc:
+            raise CondError("condition nested too deeply") from exc
         if len(vals) > 1:
             raise CondError("condition differs by architecture")
         if vals == {True}:
