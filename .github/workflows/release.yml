@@ -55,15 +55,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Resumable: a rerun reuses an existing draft; a published release is never touched.
+          # The tag must still resolve to the commit built here (it could have been moved).
+          verify_tag() {
+            remote=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            if [ "$remote" != "$GITHUB_SHA" ]; then
+              echo "Tag $TAG now points at $remote, not the built commit $GITHUB_SHA"
+              exit 1
+            fi
+          }
+          verify_tag
+          # A published release is never touched. A leftover draft may hold artifacts from an
+          # older build, so drop it (the tag is kept) and recreate it from this build.
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
               echo "Release $TAG is already published; refusing to modify it"
               exit 1
             fi
-            gh release upload "$TAG" dist/* --clobber
-          else
-            # Draft first so a failed upload never leaves a public, incomplete release.
-            gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --title "$TAG"
+            gh release delete "$TAG" --yes
           fi
+          # Draft first so a failed upload never leaves a public, incomplete release.
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --title "$TAG"
+          verify_tag
           gh release edit "$TAG" --draft=false

@@ -114,6 +114,8 @@ def resolve_flags(info: CabalInfo, ov: dict, c_libs: dict) -> dict[str, bool]:
             elif name.startswith("bundled-c-"):
                 vals[name] = False
     for raw in ov.get("flags", []):
+        if not isinstance(raw, str):
+            raise ValueError(f"invalid cabal flag argument {raw!r}: expected a string")
         m = _FLAG_OVERRIDE_RE.match(raw.strip())
         if m and m.group(2) in vals:
             vals[m.group(2)] = m.group(1) != "-"
@@ -131,7 +133,8 @@ def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
     return out
 
 
-_PKG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+# Cabal grammar: components of alphanumerics, each with at least one letter, joined by single hyphens.
+_PKG_NAME_RE = re.compile(r"[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)*")
 _VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _FLAG_ARG_RE = re.compile(r"-f\s*[+-]?[A-Za-z0-9_-]+")
 
@@ -139,7 +142,9 @@ _FLAG_ARG_RE = re.compile(r"-f\s*[+-]?[A-Za-z0-9_-]+")
 def validate_identifiers(name: str, version: str) -> None:
     """Reject package names and versions outside the Cabal grammar; they end up in shell commands."""
     if not _PKG_NAME_RE.fullmatch(name):
-        raise ValueError(f"invalid cabal package name {name!r}: expected [A-Za-z0-9-]+")
+        raise ValueError(
+            f"invalid cabal package name {name!r}: expected hyphen-separated alphanumeric words, each with a letter"
+        )
     if not _VERSION_RE.fullmatch(version):
         raise ValueError(f"invalid package version {version!r}: expected digits and dots")
 

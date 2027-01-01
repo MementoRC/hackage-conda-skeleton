@@ -189,6 +189,18 @@ def test_executable_sublibrary_is_a_root_but_benchmark_and_test_are_not():
     assert set(_deps(info)) == {"base", "dep-e"}
 
 
+def test_foreign_library_sublibrary_is_a_root():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "library ffi-helper\n  build-depends: dep-f\n"
+        "library unused-helper\n  build-depends: dep-u\n\n"
+        "foreign-library nfl\n  type: native-shared\n  build-depends: base, n:ffi-helper\n"
+    )
+    info = parse_cabal(text)
+    used = {s.name: s.used for s in info.sublibraries}
+    assert used == {"ffi-helper": True, "unused-helper": False}
+
+
 def test_sublibrary_modules_excluded_from_default_imports():
     info = parse_cabal((FIX / "sublib.cabal").read_text())
     assert info.exposed_modules == ["Data.Sublib"]

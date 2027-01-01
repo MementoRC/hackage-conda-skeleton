@@ -307,7 +307,10 @@ def test_no_patches_keeps_revision_copy_layout():
     assert "cp hackage-revision/async.cabal async.cabal\n" in files["build.sh"]
 
 
-@pytest.mark.parametrize("name", ["a b", "a;id", "a$(id)", "a'b", "-a", "a.b", "a\nb", ""])
+@pytest.mark.parametrize(
+    "name",
+    ["a b", "a;id", "a$(id)", "a'b", "-a", "a.b", "a\nb", "", "foo-", "foo--bar", "a-1", "123"],
+)
 def test_invalid_package_name_rejected(name):
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
     info.name = name
@@ -326,6 +329,20 @@ def test_invalid_flag_override_rejected(flag):
     info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
     with pytest.raises(ValueError, match="invalid cabal flag argument"):
         render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
+
+
+@pytest.mark.parametrize("flag", [123, None, ["-f a"]])
+def test_non_string_flag_override_rejected_with_value_error(flag):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match="invalid cabal flag argument"):
+        render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
+
+
+@pytest.mark.parametrize("name", ["foo", "foo-bar", "a1-b2", "base64-bytestring", "x-2y"])
+def test_valid_package_name_accepted(name):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    info.name = name
+    render_package(info, "1", "d" * 64, 0, "", {})
 
 
 def test_valid_flag_forms_pass_through_unquoted():
