@@ -41,6 +41,15 @@ jobs:
           # Dispatch releases main HEAD; tag pushes check out the tag itself.
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
 
+      - name: Resume existing tag on dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          # A rerun after main advanced must release the commit the tag already points at.
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git checkout --detach "refs/tags/$TAG^{commit}"
+          fi
+
       - name: Check tag matches package version
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
@@ -80,8 +89,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Resumable: a rerun after a partial failure uploads to the existing release.
+          # Resumable: a rerun reuses an existing draft; a published release is never touched.
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "Release $TAG is already published; refusing to modify it"
+              exit 1
+            fi
             gh release upload "$TAG" dist/* --clobber
           else
             # Draft first so a failed upload never leaves a public, incomplete release.
