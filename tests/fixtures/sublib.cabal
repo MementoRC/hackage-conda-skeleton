@@ -1,0 +1,42 @@
+cabal-version:      3.0
+name:               sublib
+version:            0.1.0.0
+synopsis:           Fixture with used and unused sublibraries
+description:
+  .
+  Fixture for @sublib@ and "Data.Sublib", see 'helper' and
+  <https://example.org/docs|the docs> or <https://example.org>.
+  .
+  Second paragraph.
+license:            BSD-3-Clause
+
+library
+  exposed-modules:  Data.Sublib
+  build-depends:    base >=4 && <5
+                  , sublib:internal-helper
+                  , prim-dep
+
+library internal-helper
+  visibility:       public
+  exposed-modules:  Data.Sublib.Helper
+  build-depends:    base
+                  , helper-dep
+                  , sublib:deep-helper
+
+library deep-helper
+  visibility:       public
+  exposed-modules:  Data.Sublib.Deep
+  build-depends:    base, deep-dep
+
+library benchmarks-O2
+  visibility:       public
+  exposed-modules:  Data.Sublib.Bench
+  build-depends:    base
+                  , sublib
+                  , random
+                  , tasty
+
+benchmark bench
+  type:             exitcode-stdio-1.0
+  main-is:          Main.hs
+  build-depends:    base, sublib:benchmarks-O2, criterion
