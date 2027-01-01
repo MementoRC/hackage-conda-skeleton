@@ -68,6 +68,24 @@ def test_impl_nested_in_outer_condition():
 
 
 @pytest.mark.parametrize(
+    ("cond", "expected"),
+    [
+        ("flag(x) && !flag(y)", ALL),
+        ("flag(y) || (!flag(x)) || flag(x)", ALL),
+        ("!flag(y)", ALL),
+        ("! flag(y)", ALL),
+        ("!\tflag(y)", ALL),
+        ("\tflag(x) \t&&\t flag(x) ", ALL),
+        ("impl(ghcjs >= 0.2)", NONE),
+        ("impl(ghcjs)", NONE),
+        ("impl(ghc\t>=\t9.2)", ALL),
+    ],
+)
+def test_operators_and_whitespace_ok(cond, expected):
+    assert condition_oses(cond, {"x": True, "y": False}) == expected
+
+
+@pytest.mark.parametrize(
     "bad",
     [
         "impl(ghc >=)",
@@ -93,6 +111,23 @@ def test_impl_nested_in_outer_condition():
         "impl(ghc >= 9.*)",
         "impl(ghc ^>= 9.10.*)",
         "impl(ghc >= 9..2)",
+        "impl(ghcjs (>=))",
+        "impl(ghcjs >= )",
+        "impl(>=)",
+        "os(linux)&&!os(osx)",
+        "os(linux)||!os(osx)",
+        "!!os(linux)",
+        "os(linux) &&& os(osx)",
+        "os(linux) |&| os(osx)",
+        "os(linux) && \u001cos(osx)",
+        "os(linux)\u001c",
+        "os(linux) &&\nos(osx)",
+        "os(linux)\r&& os(osx)",
+        "os(linux)\u00a0&& os(osx)",
+        "impl(ghc >= 9.2\u001c)",
+        "impl(ghc\n>= 9.2)",
+        "impl(ghc >= 9.2\n&& < 9.12)",
+        "impl(ghc >= 9.2\r)",
     ],
 )
 def test_impl_malformed_raises(bad):

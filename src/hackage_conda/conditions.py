@@ -19,19 +19,21 @@ OSES = ("linux", "osx", "windows")
 ARCHES = ("x86_64", "aarch64")
 
 _SELECTOR_NAMES = {"linux": "linux", "osx": "osx", "windows": "win"}
+_OPCHARS = r"!#$%&*+/<=>?@\\^|~-"
+_WS = " \t"  # Cabal whitespace: only space and tab
 _TOKEN = re.compile(
-    r"\s*(?:(\|\||&&|!|\(|\))|(not)(?![\w-])"
-    r"|(flag|os|arch|impl)\s*\(|(true|false)(?![\w-]))",
+    rf"[ \t]*(?:([{_OPCHARS}]+|\(|\))|(not)(?![\w-])"
+    r"|(flag|os|arch|impl)[ \t]*\(|(true|false)(?![\w-]))",
     re.IGNORECASE,
 )
-_IMPL_RE = re.compile(r"^ghc(?![\w-])\s*(.*)$", re.IGNORECASE | re.DOTALL)
-_IDENT_ARG = re.compile(r"\s*([\w.-]+)\s*\)")
-_OPCHARS = r"!#$%&*+/<=>?@\\^|~-"
+_OUTER_OPS = frozenset({"||", "&&", "!"})
+_IMPL_RE = re.compile(r"^([\w-]+)[ \t]*(.*)$", re.DOTALL)
+_IDENT_ARG = re.compile(r"[ \t]*([\w.-]+)[ \t]*\)")
 _NUM = r"(?:0|[1-9][0-9]{0,8})"
 _RANGE_TOKEN = re.compile(
-    r"\s*(\(|\)|-any(?![\w-])|-none(?![\w-])"
+    r"[ \t]*(\(|\)|-any(?![\w-])|-none(?![\w-])"
     rf"|[{_OPCHARS}]+"
-    rf"|{_NUM}(?:\.{_NUM})*(?:\.\s*\*(?![{_OPCHARS}])|(?:-[A-Za-z0-9]+)*)(?![\w.]))",
+    rf"|{_NUM}(?:\.{_NUM})*(?:\.[ \t]*\*(?![{_OPCHARS}])|(?:-[A-Za-z0-9]+)*)(?![\w.]))",
 )
 _RANGE_OPS = frozenset({"||", "&&", "^>=", ">=", "<=", "==", "<", ">"})
 _MAX_RANGE_DEPTH = 50
@@ -50,12 +52,12 @@ def _balanced_arg(text: str, start: int) -> tuple[str, int]:
         elif text[i] == ")":
             depth -= 1
             if depth == 0:
-                return text[start:i].strip(), i + 1
+                return text[start:i].strip(_WS), i + 1
     raise CondError(f"missing closing parenthesis: {text!r}")
 
 
 def _tokens(text: str) -> list[tuple[str, object]]:
-    text = text.strip()
+    text = text.strip(_WS)
     out: list[tuple[str, object]] = []
     pos = 0
     while pos < len(text):
@@ -64,7 +66,10 @@ def _tokens(text: str) -> list[tuple[str, object]]:
             raise CondError(f"cannot parse condition: {text!r}")
         pos = m.end()
         if m.group(1):
-            out.append((m.group(1), None))
+            tok = m.group(1)
+            if tok[0] in _OPCHARS and tok not in _OUTER_OPS:
+                raise CondError(f"cannot parse condition: {text!r}")
+            out.append((tok, None))
         elif m.group(2):
             out.append(("!", None))
         elif m.group(3):
@@ -99,7 +104,7 @@ class _RangeParser:
         self.toks: list[str] = []
         pos = 0
         depth = 0
-        while pos < len(text.rstrip()):
+        while pos < len(text.rstrip(_WS)):
             m = _RANGE_TOKEN.match(text, pos)
             if not m:
                 raise CondError(f"unsupported impl constraint: {text!r}")
@@ -178,13 +183,13 @@ class _RangeParser:
 
 
 def _impl(arg: str) -> bool:
-    m = _IMPL_RE.match(arg.strip())
+    m = _IMPL_RE.match(arg.strip(_WS))
     if not m:
-        return False  # ghcjs, hugs, ...
-    rest = m.group(1).strip()
-    if not rest:
-        return True
-    return _RangeParser(rest).parse()
+        raise CondError(f"malformed impl() argument: {arg!r}")
+    rest = m.group(2).strip(_WS)
+    # Cabal parses the range for every compiler name; only ghc can be true here.
+    value = _RangeParser(rest).parse() if rest else True
+    return value and m.group(1).lower() == "ghc"
 
 
 class _Parser:
