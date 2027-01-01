@@ -276,6 +276,15 @@ def render_package(
     dep_versions = dep_versions or {}
     vendored = vendored or {}
     flag_vals = resolve_flags(info, ov, c_libs)
+    # Pruning happened in parse_cabal with the overrides it was given. Rendering with a
+    # different effective value (override, or the C-lib rule) for a flag that pruned a
+    # component would silently lack that component's deps, so refuse instead of re-parsing.
+    for fname, enabled in info.pruned_flags.items():
+        if flag_vals.get(fname, enabled) != enabled:
+            raise ValueError(
+                f"flag {fname}={flag_vals[fname]} differs from the value used when parsing; "
+                "pass the same overrides to parse_cabal"
+            )
     hs_name = info.name
     validate_identifiers(hs_name, version)
     under = hs_name.replace("-", "_")
