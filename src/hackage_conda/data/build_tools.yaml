@@ -5,6 +5,13 @@
 alex: alex
 happy: happy
 hsc2hs: null
+# lookup lower-cases the cabal name (exe names are case-sensitive, conda names are not), so
+# these keys match gtk2hsC2hs etc.; the legacy Gtk2Hs tool executables live in one package
+gtk2hsc2hs: haskell-gtk2hs-buildtools
+gtk2hstypegen: haskell-gtk2hs-buildtools
+gtk2hshookgenerator: haskell-gtk2hs-buildtools
+c2hs: haskell-c2hs
+cpphs: haskell-cpphs
 # `cabal-install:cabal` is an executable package, not a haskell-* library; a legacy
 # `build-tools: cabal` is the same executable (not the Cabal boot library)
 cabal-install: cabal

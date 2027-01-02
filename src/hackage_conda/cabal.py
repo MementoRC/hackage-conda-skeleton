@@ -149,16 +149,20 @@ _OPTION_PREFIXES = tuple(
 def _option_paths(value: str) -> list[str]:
     """Candidate paths in compiler/linker option fields, over-inclusively.
 
-    Every token is a candidate as is (covers `-I dir`, `-include path`, bare paths) and, when it
-    starts with a known flag prefix, also with that prefix stripped (`-Idir`, `-optc-Idir`).
+    Every token is a candidate as is (covers `-I dir`, `-include path`, bare paths). Each token
+    and each piece of it split on `=`, `,` and `:` (`-Wl,--version-script=dir/x.map`) is also a
+    candidate with a known flag prefix stripped (`-Idir`, `-optc-Idir`).
     """
     out: list[str] = []
     for tok in _paths(value):
         out.append(tok)
-        for pre in _OPTION_PREFIXES:
-            if tok.startswith(pre) and len(tok) > len(pre):
-                out.append(tok[len(pre) :].removeprefix("="))
-                break
+        for piece in (tok, *filter(None, re.split(r"[=,:]", tok))):
+            if piece != tok:
+                out.append(piece)
+            for pre in _OPTION_PREFIXES:
+                if piece.startswith(pre) and len(piece) > len(pre):
+                    out.append(piece[len(pre) :].removeprefix("="))
+                    break
     return out
 
 

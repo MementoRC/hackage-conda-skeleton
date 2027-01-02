@@ -607,6 +607,62 @@ def test_option_reference_keeps_vendored_zlib():
     assert not dir_still_referenced(parse_cabal(text.replace("zlib/", "zlibx/")), "zlib", {})
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ld-options", "-Wl,--version-script=zlib/exports.map"),
+        ("ld-options", "-Wl,-rpath,zlib/lib"),
+        ("cc-options", "-DX=1:zlib/x.h"),
+        ("ghc-options", "-optc=-Izlib/inc"),
+    ],
+)
+def test_option_pieces_split_on_separators_keep_dir(field, value):
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  if os(linux)\n    {field}: {value}\n"
+    )
+    info = parse_cabal(text)
+    assert dir_still_referenced(info, "zlib", {})
+    assert not dir_still_referenced(info, "zlibx", {})
+    assert not dir_still_referenced(parse_cabal(text.replace("zlib/", "zlibx/")), "zlib", {})
+
+
+@pytest.mark.parametrize(
+    "tool",
+    ["gtk2hsC2hs", "gtk2hsTypeGen", "gtk2hsHookGenerator"],
+)
+def test_legacy_gtk2hs_tools_map_to_buildtools_package(tool):
+    text = (
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  build-tools: {tool}\n"
+    )
+    recipe = generate_offline(text, "1", {})[1]["recipe.yaml"]
+    assert "haskell-gtk2hs-buildtools" in recipe
+    assert "haskell-haskell-" not in recipe
+    assert "verify build tool" not in recipe
+
+
+@pytest.mark.parametrize(
+    ("deps", "pkg"),
+    [
+        ("c2hs:c2hs", "haskell-c2hs"),
+        ("C2hs", "haskell-c2hs"),
+        ("cpphs:cpphs", "haskell-cpphs"),
+        ("cpphs", "haskell-cpphs"),
+    ],
+)
+def test_c2hs_and_cpphs_map_without_todo(deps, pkg):
+    field = "build-tool-depends" if ":" in deps else "build-tools"
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  {field}: {deps}\n"
+    )
+    recipe = generate_offline(text, "1", {})[1]["recipe.yaml"]
+    assert pkg in recipe
+    assert "haskell-haskell-" not in recipe
+    assert "verify build tool" not in recipe
+
+
 def test_double_quotes_stripped_at_parse_time():
     text = (
         'cabal-version: 3.0\nname: n\nversion: 1\nlicense-file: "LIC ENSE"\n\n'
