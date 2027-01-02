@@ -232,6 +232,49 @@ def test_foreign_library_sublibrary_is_a_root():
     assert used == {"ffi-helper": True, "unused-helper": False}
 
 
+def test_quoted_flag_name_is_unquoted_and_lowercased():
+    text = 'name: n\nversion: 1\n\nflag "Foo-Bar"\n  default: False\n\nlibrary\n  build-depends: base\n'
+    info = parse_cabal(text)
+    assert [(f.name, f.default) for f in info.flags] == [("foo-bar", False)]
+
+
+@pytest.mark.parametrize(
+    "stanza",
+    [
+        "flag foo { default: False }",
+        "flag foo\n{\ndefault: False\n}",
+        "library {\n  build-depends: base\n}",
+    ],
+)
+def test_brace_layout_sections_raise(stanza):
+    with pytest.raises(ValueError, match="brace"):
+        parse_cabal(f"name: n\nversion: 1\n\n{stanza}\n")
+
+
+_PRUNE_TEXT = (
+    "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
+    "library\n  build-depends: base\n\n"
+    "executable tool\n  build-depends: base, exe-dep\n  if !flag(exe)\n    buildable: False\n"
+)
+
+
+def test_prune_disabled_keeps_every_component_but_pins_flags():
+    info = parse_cabal(_PRUNE_TEXT, prune=False)
+    assert "exe-dep" in _deps(info)
+    assert info.pruned_flags == {}
+    assert [f.name for f in info.flags] == ["exe"]
+
+
+def test_patches_in_overrides_disable_pruning():
+    from hackage_conda.generate import generate_offline
+
+    info, files = generate_offline(_PRUNE_TEXT, "1", {"patches": ["fix.patch"]})
+    assert "exe-dep" in _deps(info)
+    assert "-f-exe" in files["build.sh"]
+    info, _ = generate_offline(_PRUNE_TEXT, "1", {})
+    assert "exe-dep" not in _deps(info)
+
+
 _EXE_FLAG = (
     "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
     "library\n  build-depends: base\n\n"

@@ -228,6 +228,16 @@ def test_vendored_dir_in_extra_source_files_only_is_renamed():
     assert "mv -- zlib zlib.unused\n" in _render(cabal, {"zlib": ["zlib/a.h"]})
 
 
+@pytest.mark.parametrize("field", ["hs-source-dirs", "js-sources", "extra-lib-dirs"])
+def test_vendored_dir_kept_when_referenced_by_source_location_field(field):
+    cabal = ZLIB_EXE_ONLY.replace(
+        "  c-sources: zlib/compat.c\n  include-dirs: zlib\n", f"  {field}: zlib\n"
+    )
+    sh = _render(cabal, {"zlib": ["zlib/compat.c"]})
+    assert "zlib.unused" not in sh
+    assert "kept" in sh
+
+
 def test_vendored_dir_renamed_when_no_reference_remains():
     cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "")
     sh = _render(cabal, {"zlib": ["zlib/compat.c"]})

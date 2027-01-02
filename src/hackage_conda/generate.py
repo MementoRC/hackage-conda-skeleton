@@ -325,12 +325,15 @@ def render_package(
     test = ov.get("test", {})
 
     pinned = ov.get("dep_versions", {})
-    kept = hs_dependencies(info, ov, boot, flag_vals)
+    patched = bool(ov.get("patches"))  # patches may change the .cabal: keep every conditional dep
+    kept = hs_dependencies(info, ov, boot, None if patched else flag_vals)
     dropped = [d.name for d in hs_dependencies(info, ov, boot) if d not in kept]
     hs_deps = []
     todo_comments = []
     for d in kept:
         oses = dep_oses(d, flag_vals)
+        if patched and oses == frozenset():
+            oses = frozenset(OSES)
         selector = ""
         if oses is None:
             todo_comments.append(
@@ -469,6 +472,14 @@ def render_package(
     }
 
 
+def _parse_for_overrides(cabal_text: str, ov: dict) -> CabalInfo:
+    """Parse with the override flags. Patches may rewrite the .cabal file Setup reads and their
+    content is not known here, so any patch disables component pruning (flags stay pinned)."""
+    return parse_cabal(
+        cabal_text, parse_flag_overrides(ov.get("flags", [])), prune=not ov.get("patches")
+    )
+
+
 def _resolve_dep_versions(info: CabalInfo, ov: dict, hackage: Hackage) -> dict[str, str]:
     out: dict[str, str] = {}
     flags = resolve_flags(info, ov, mapping.load_c_libs())
@@ -487,7 +498,7 @@ def generate_from_hackage(
 ) -> tuple[CabalInfo, dict[str, str]]:
     version = version or hackage.latest_version(name)
     cabal_text = hackage.cabal_text(name, version)
-    info = parse_cabal(cabal_text, parse_flag_overrides(ov.get("flags", [])))
+    info = _parse_for_overrides(cabal_text, ov)
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
@@ -508,7 +519,7 @@ def generate_from_hackage(
 def generate_offline(
     cabal_text: str, version: str | None, ov: dict
 ) -> tuple[CabalInfo, dict[str, str]]:
-    info = parse_cabal(cabal_text, parse_flag_overrides(ov.get("flags", [])))
+    info = _parse_for_overrides(cabal_text, ov)
     version = version or info.version
     files = render_package(
         info, version, PLACEHOLDER_SHA, None, PLACEHOLDER_SHA, ov, placeholder_hashes=True

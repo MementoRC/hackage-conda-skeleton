@@ -97,6 +97,10 @@ _PATH_KEYS = frozenset(
         "include-dirs",
         "install-includes",
         "includes",
+        "hs-source-dirs",
+        "js-sources",
+        "cmm-sources",
+        "extra-lib-dirs",
     }
 )
 
@@ -260,7 +264,11 @@ def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
 
 
 def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[str]:
-    """Sublibraries reachable from the root components' build-depends."""
+    """Sublibraries reachable from the root components' build-depends.
+
+    Public sublibraries not used by any buildable component are stripped by design (recipes
+    ship only what the package's own components need).
+    """
     known = set(subs)
     used: set[str] = set()
     todo = _sublib_refs(root_entries, self_name, known)
@@ -325,9 +333,18 @@ def normalise_repo(url: str) -> str:
     return url.rstrip("/")
 
 
-def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) -> CabalInfo:
+def _unquote(word: str) -> str:
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'":
+        return word[1:-1]
+    return word
+
+
+def parse_cabal(
+    text: str, flag_overrides: Collection[tuple[str, bool]] = (), prune: bool = True
+) -> CabalInfo:
     """Parse cabal text. `flag_overrides` (name, enabled) sit over the flag defaults when
-    deciding which components are non-buildable."""
+    deciding which components are non-buildable. `prune=False` keeps every component (used when
+    patches may change the .cabal file Setup reads)."""
     fields: dict[str, list[str]] = {}
     commons: dict[str, list] = {}
     library: list = []
@@ -344,6 +361,8 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
                 parts = [m.group(2)] if m.group(2) else []
                 fields[key] = parts + [line.strip() for line in body]
             continue
+        if "{" in header or "}" in header:
+            raise ValueError(f"brace-delimited cabal sections are not supported: {header[:60]!r}")
         words = header.split()
         kind = words[0].lower()
         if kind == "common" and len(words) > 1:
@@ -362,7 +381,7 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
                 Flag(
-                    words[1].lower(),
+                    _unquote(words[1]).lower(),
                     default=ent.get("default", "true").strip().lower() == "true",
                     manual=ent.get("manual", "false").strip().lower() == "true",
                 )
@@ -408,7 +427,7 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
     def live(raw: list) -> list:
         """Expanded entries of a component, or nothing when it is non-buildable."""
         expanded = _expand(raw, commons)
-        used = _prune_flags(expanded, manual_vals)
+        used = _prune_flags(expanded, manual_vals) if prune else None
         if used is None:
             return expanded
         # render_package checks these against its overrides (see there)
