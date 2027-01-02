@@ -148,6 +148,33 @@ def test_quoted_path_decodes_haskell_escapes():
     ]
 
 
+def test_quoted_path_removes_string_gaps():
+    text = (
+        'name: n\nversion: 1\nlicense-file: "vendor/zlib/\\ \\LICENSE", "a\\  \\b", "c\\\\d"\n\n'
+        "library\n  build-depends: base\n"
+    )
+    assert parse_cabal(text).license_files == ["vendor/zlib/LICENSE", "ab", "c\\d"]
+
+
+def test_shell_build_tools_need_no_package():
+    text = (
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: bash, sh\n"
+    )
+    recipe = generate_offline(text, "1", {})[1]["recipe.yaml"]
+    assert "haskell-bash" not in recipe
+    assert "haskell-sh" not in recipe
+
+
+def test_dep_versions_pin_on_null_mapped_tool_raises():
+    text = (
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: hsc2hs\n"
+    )
+    with pytest.raises(ValueError, match="hsc2hs"):
+        generate_offline(text, "1", {"dep_versions": {"hsc2hs": "1.0"}})
+
+
 def test_tool_alias_context_key_emitted_once():
     text = (
         "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"

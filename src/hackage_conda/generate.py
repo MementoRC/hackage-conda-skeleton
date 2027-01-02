@@ -152,7 +152,13 @@ def build_tool_deps(
         key = t.name.lower()
         # the tool map comes first: a mapped tool is an executable package, never a boot library
         # (legacy `build-tools: cabal` must not vanish into the Cabal boot library)
-        if key in drop or (key in tools and tools[key] is None):
+        if key in drop:
+            continue
+        if key in tools and tools[key] is None:
+            if key in pinned:
+                raise ValueError(
+                    f"dep_versions pin for build tool {t.name} is invalid: it needs no package"
+                )
             continue
         if key not in tools and key in boot:
             continue

@@ -13,6 +13,9 @@ cabal: cabal
 pkg-config: pkg-config
 # the template always adds ${{ m2 }}sed (m2-sed on non-unix, where conda-forge has no plain sed)
 sed: null
+# the template always adds ${{ m2 }}bash (m2-bash on non-unix), which also provides sh
+bash: null
+sh: null
 make: make
 perl: perl
 # compiler('c') is always in requirements.build

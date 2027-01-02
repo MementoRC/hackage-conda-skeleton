@@ -189,7 +189,8 @@ _SINGLE_ESCAPES = {
     "&": "",
 }
 _PATH_ESCAPE_RE = re.compile(
-    r"\\(?:(?P<num>[0-9]+|x[0-9A-Fa-f]+|o[0-7]+)"
+    r"\\(?:(?P<gap>\s+\\)"
+    r"|(?P<num>[0-9]+|x[0-9A-Fa-f]+|o[0-7]+)"
     r"|(?P<mn>" + "|".join(sorted(_MNEMONIC_CODES, key=len, reverse=True)) + r")"
     r"|\^(?P<ctl>[@A-Z\[\\\]^_])"
     r"|(?P<one>[abfnrtv\\\"'&]))"
@@ -197,6 +198,8 @@ _PATH_ESCAPE_RE = re.compile(
 
 
 def _decode_escape(m: re.Match[str]) -> str:
+    if m.group("gap") is not None:  # string gap: backslash, whitespace, backslash
+        return ""
     if (num := m.group("num")) is not None:
         code = int(num[1:], 16) if num[0] == "x" else int(num[1:], 8) if num[0] == "o" else int(num)
         return chr(code) if code <= 0x10FFFF else m.group(0)
