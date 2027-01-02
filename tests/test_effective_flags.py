@@ -283,6 +283,37 @@ def test_flip_vetoed_when_alternate_violates_on_any_os():
     assert {f.name: f.default for f in info.flags}["new"] is True
 
 
+def test_flip_not_vetoed_by_bound_in_component_unbuildable_on_that_os():
+    text = (
+        _boot_cabal()
+        + "\nexecutable tool\n  build-depends: base\n  if os(windows)\n    buildable: False\n"
+        "  if !flag(new) && os(windows)\n    build-depends: base < 4\n"
+    )
+    info = parse_cabal(text)
+    assert {f.name: f.default for f in info.flags}["new"] is False
+
+
+def test_flip_vetoed_by_bound_in_component_buildable_on_that_os():
+    text = (
+        _boot_cabal()
+        + "\nexecutable tool\n  build-depends: base\n  if os(osx)\n    buildable: False\n"
+        "  if !flag(new) && os(windows)\n    build-depends: base < 4\n"
+    )
+    with pytest.warns(UserWarning, match="new"):
+        info = parse_cabal(text)
+    assert {f.name: f.default for f in info.flags}["new"] is True
+
+
+def test_flip_vetoed_by_arch_guarded_alternate_bound():
+    body = (
+        "  if flag(new)\n    build-depends: base >= 5\n"
+        "  if !flag(new) && arch(aarch64)\n    build-depends: base < 4\n"
+    )
+    with pytest.warns(UserWarning, match="new"):
+        info = parse_cabal(_boot_cabal(body=body))
+    assert {f.name: f.default for f in info.flags}["new"] is True
+
+
 def test_patched_os_selector_any_arch_and_flags():
     from hackage_conda.conditions import condition_oses_any_flags
 

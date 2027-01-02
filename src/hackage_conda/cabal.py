@@ -448,15 +448,42 @@ def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
     return _Settled(vals, live_subs, live_others, used, pruned)
 
 
+def _unbuildable_oses(entries, vals: dict[str, bool], anywhere: bool) -> frozenset[str]:
+    """OSes on which the component is certainly (`anywhere`) or possibly (else) not buildable.
+
+    `anywhere` (veto side) counts an OS only if every architecture is unbuildable; otherwise
+    (trigger side) an OS counts if any architecture is, and an unevaluable condition counts on
+    every OS, so the trigger stays conservative.
+    """
+    last: dict[tuple[int, ...], str] = {}
+    for key, value, conds in entries:
+        if key == "buildable":
+            last[conds.block] = value.strip().lower()
+    out: set[str] = set()
+    for key, _value, conds in entries:
+        if key != "buildable" or last[conds.block] != "false":
+            continue
+        cond = _cond(conds)
+        if cond is None:
+            return frozenset(OSES)
+        try:
+            out |= condition_oses(cond, vals, any_arch=not anywhere)
+        except CondError:
+            if not anywhere:
+                return frozenset(OSES)
+    return frozenset(out)
+
+
 def _boot_violations(
     parts: _Parts, base: dict[str, bool], anywhere: bool = False
-) -> set[tuple[str, str, str]]:
-    """Boot-library bounds the package cannot meet under flag values `base`.
+) -> dict[str, set[tuple[str, str, str]]]:
+    """Boot-library bounds the package cannot meet under flag values `base`, per OS.
 
-    Entries are (component name, dependency, condition). Only a build-depends on a boot library
-    whose range excludes the boot version, active on every OS (on any OS with `anywhere`), in a
-    buildable main library or used component counts. Unknown packages and unevaluable
-    conditions never count.
+    Entries are (component name, dependency, condition). A build-depends on a boot library
+    whose range excludes the boot version counts on an OS only if its condition is active
+    there and its component is buildable there (buildable: may sit under os() conditions).
+    Strict mode needs every architecture to agree; with `anywhere` an OS counts if any
+    architecture qualifies. Unknown packages and unevaluable conditions never count.
     """
     s = _settle(parts, base)
     vals, live_subs, live_others, used = s.vals, s.live_subs, s.live_others, s.used
@@ -464,11 +491,17 @@ def _boot_violations(
     comps = [("library", library)]
     comps += [(k, e) for k, e in sorted(live_others.items())]
     comps += [(f"sublibrary {n}", live_subs.get(n, [])) for n in sorted(used)]
-    active = _active_anywhere if anywhere else _active_everywhere
-    out: set[tuple[str, str, str]] = set()
+    out: dict[str, set[tuple[str, str, str]]] = {o: set() for o in OSES}
     for label, entries in comps:
         if parts.prune and _prune_flags(entries, vals) is not None:
             continue  # not buildable under this assignment
+        buildable = (
+            frozenset(OSES) - _unbuildable_oses(entries, vals, anywhere)
+            if parts.prune
+            else frozenset(OSES)
+        )
+        if not buildable:
+            continue
         for key, value, conds in entries:
             if key != "build-depends":
                 continue
@@ -476,7 +509,8 @@ def _boot_violations(
                 m = _DEP_RE.match(item)
                 if not m or m.group(2) is not None or m.group(1).lower() not in BOOT_VERSIONS:
                     continue
-                if not active(conds, vals):
+                active = _active_oses(conds, vals, anywhere) & buildable
+                if not active:
                     continue
                 try:
                     ok = version_in_range(
@@ -485,7 +519,8 @@ def _boot_violations(
                 except CondError:
                     continue
                 if not ok:
-                    out.add((label, item, _cond(conds) or ""))
+                    for o in active:
+                        out[o].add((label, item, _cond(conds) or ""))
     return out
 
 
@@ -511,13 +546,14 @@ def _flip_boot_impossible_flags(info: CabalInfo, overrides: dict[str, bool], par
         if f.manual or f.name in overrides or is_c_lib_flag(f.name):
             continue
         as_is = _boot_violations(parts, vals)
-        if not as_is:
-            continue  # the current value has no violation
-        flipped = _boot_violations(parts, {**vals, f.name: not vals[f.name]})
+        if not all(as_is.values()):
+            continue  # no violation on some OS: nothing forces a flip
+        alt = {**vals, f.name: not vals[f.name]}
+        flipped = _boot_violations(parts, alt)
         if flipped == as_is:
             continue  # the flag is not involved in the violations
         # trigger needs a violation on every OS; the veto needs one on any OS
-        if flipped or _boot_violations(parts, {**vals, f.name: not vals[f.name]}, anywhere=True):
+        if any(flipped.values()) or any(_boot_violations(parts, alt, anywhere=True).values()):
             ghc = ".".join(map(str, GHC_VERSION))
             warnings.warn(
                 f"automatic flag {f.name}: flipping it does not make the package build "
@@ -529,24 +565,15 @@ def _flip_boot_impossible_flags(info: CabalInfo, overrides: dict[str, bool], par
         f.default = vals[f.name] = not vals[f.name]
 
 
-def _active_everywhere(conds: tuple[str, ...], vals: dict[str, bool]) -> bool:
+def _active_oses(conds: tuple[str, ...], vals: dict[str, bool], any_arch: bool) -> frozenset[str]:
+    """OSes on which the condition holds (on some architecture with `any_arch`)."""
     cond = _cond(conds)
     if cond is None:
-        return True
+        return frozenset(OSES)
     try:
-        return condition_oses(cond, vals) == frozenset(OSES)
+        return condition_oses(cond, vals, any_arch=any_arch)
     except CondError:
-        return False
-
-
-def _active_anywhere(conds: tuple[str, ...], vals: dict[str, bool]) -> bool:
-    cond = _cond(conds)
-    if cond is None:
-        return True
-    try:
-        return bool(condition_oses(cond, vals))
-    except CondError:
-        return False
+        return frozenset()
 
 
 def _unique(items: list[str]) -> list[str]:
