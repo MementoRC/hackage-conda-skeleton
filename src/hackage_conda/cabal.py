@@ -90,31 +90,69 @@ class CabalInfo:
     extra_libraries: list[str] = field(default_factory=list)
     exposed_modules: list[str] = field(default_factory=list)
     c_sources: list[tuple[str, str | None]] = field(default_factory=list)
-    # (path, condition) for every source/include path of an active component
+    # (token, condition) for every value token of every field of an active component (except
+    # _NON_REF_KEYS), plus package-level data-files and license files
     source_refs: list[tuple[str, str | None]] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
     sublibraries: list[Sublibrary] = field(default_factory=list)
     # flag values that pruned a component at parse time
     pruned_flags: dict[str, bool] = field(default_factory=dict)
+    # True when parsing dropped components or left sublibraries unused (so deps are missing)
+    pruned: bool = False
+    # appended last so positional construction with the earlier fields keeps working
+    build_tools: list[Dep] = field(default_factory=list)
 
 
-_PATH_KEYS = frozenset(
+# Fields of an active block whose values are never scanned for vendored-dir references: free-text
+# package metadata, and fields holding package, library or module names rather than paths (a
+# `pkgconfig-depends: zlib` names the system library and must not keep the vendored copy).
+_NON_REF_KEYS = frozenset(
     {
-        "c-sources",
-        "cxx-sources",
-        "asm-sources",
-        "include-dirs",
-        "install-includes",
-        "includes",
-        "hs-source-dirs",
-        "js-sources",
-        "cmm-sources",
-        "extra-lib-dirs",
+        "description",
+        "synopsis",
+        "author",
+        "maintainer",
+        "homepage",
+        "bug-reports",
+        "copyright",
+        "category",
+        "stability",
+        "tested-with",
+        "package-url",
+        "build-depends",
+        "build-tools",
+        "build-tool-depends",
+        "pkgconfig-depends",
+        "extra-libraries",
+        "extra-ghci-libraries",
+        "extra-bundled-libraries",
+        "frameworks",
+        "mixins",
+        "exposed-modules",
+        "other-modules",
+        "reexported-modules",
+        "autogen-modules",
+        "signatures",
+        "default-extensions",
+        "other-extensions",
+        "default-language",
     }
 )
 
 
+# package-level list fields read from the top of the file (component fields keep every
+# occurrence already, see _entries)
+_LIST_FIELDS = frozenset(
+    {
+        "data-files",
+        "license-file",
+        "license-files",
+        "extra-source-files",
+        "extra-doc-files",
+        "extra-tmp-files",
+    }
+)
 _CONTROL_RE = re.compile(r"^(?:if|elif|else)\b", re.IGNORECASE)
 _INDENT_CHARS = " \u00a0"
 _QUOTED_RE = re.compile(r'"[^"]*"')
@@ -160,7 +198,55 @@ def _check_no_braces(text: str) -> None:
 
 def _paths(value: str) -> list[str]:
     """Cabal path list: `"quoted path"` is one item, otherwise commas/whitespace separate."""
-    return [q or p for q, p in re.findall(r'"([^"]*)"|([^,\s"]+)', value) if q or p]
+    found = re.findall(r'"((?:[^"\\]|\\.)*)"|([^,\s"]+)', value, re.DOTALL)
+    return [_decode_escapes(q) if q else p for q, p in found if q or p]
+
+
+_ASCII_MNEMONICS = [
+    *("NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR"),
+    *("SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB"),
+    *("ESC", "FS", "GS", "RS", "US", "SP"),
+]
+# SOH must be tried before SO (longest match), DEL is 127
+_MNEMONIC_CODES = {**{n: i for i, n in enumerate(_ASCII_MNEMONICS)}, "DEL": 127}
+_SINGLE_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "&": "",
+}
+_PATH_ESCAPE_RE = re.compile(
+    r"\\(?:(?P<gap>\s+\\)"
+    r"|(?P<num>[0-9]+|x[0-9A-Fa-f]+|o[0-7]+)"
+    r"|(?P<mn>" + "|".join(sorted(_MNEMONIC_CODES, key=len, reverse=True)) + r")"
+    r"|\^(?P<ctl>[@A-Z\[\\\]^_])"
+    r"|(?P<one>[abfnrtv\\\"'&]))"
+)
+
+
+def _decode_escape(m: re.Match[str]) -> str:
+    if m.group("gap") is not None:  # string gap: backslash, whitespace, backslash
+        return ""
+    if (num := m.group("num")) is not None:
+        code = int(num[1:], 16) if num[0] == "x" else int(num[1:], 8) if num[0] == "o" else int(num)
+        return chr(code) if code <= 0x10FFFF else m.group(0)
+    if (mn := m.group("mn")) is not None:
+        return chr(_MNEMONIC_CODES[mn])
+    if (ctl := m.group("ctl")) is not None:
+        return chr(ord(ctl) - 64)
+    return _SINGLE_ESCAPES[m.group("one")]
+
+
+def _decode_escapes(s: str) -> str:
+    """Decode Haskell string escapes as Cabal's string parser does; unknown ones stay literal."""
+    return _PATH_ESCAPE_RE.sub(_decode_escape, s)
 
 
 def _indent(line: str) -> int:
@@ -287,8 +373,48 @@ def _cond(conds: tuple[str, ...]) -> str | None:
     return conds[0] if conds else None
 
 
+_CABAL_VERSION_RE = re.compile(r"\d+(?:\.\d+)*")
+_CABAL_LOWER_RE = re.compile(r"(?:\^>=|>=|==|>)\s*(\d+(?:\.\d+)*)")
+# From cabal-version 3.4 a bare `build-depends: foo` always names the external package
+_BARE_EXTERNAL_FROM = (3, 4)
+
+
+def _cabal_version(value: str) -> tuple[int, ...]:
+    """Spec version of the cabal-version field.
+
+    A bare version is itself; a legacy range (`>=1.10`, `<3.4 && >=2.0`) is its highest lower
+    bound (`>=`, `==`, `^>=`, `>`). () when absent or without a lower bound (pre-3.4 rules).
+    """
+    text = value.strip()
+    if _CABAL_VERSION_RE.fullmatch(text):
+        return tuple(int(x) for x in text.split("."))
+    bounds = [tuple(int(x) for x in b.split(".")) for b in _CABAL_LOWER_RE.findall(text)]
+    return max(bounds) if bounds else ()
+
+
+def _add_dep(found: dict[str, Dep], name: str, constraint: str, cond: str | None) -> None:
+    """Record a dependency, widening the condition of an earlier occurrence."""
+    if name not in found:
+        found[name] = Dep(name, constraint, cond)
+    elif cond is None:
+        found[name].condition = None
+    elif found[name].condition is not None and found[name].condition != cond:
+        found[name].condition = f"({found[name].condition}) || ({cond})"
+
+
+def _dep_members(pkg: str, qual: str | None) -> list[str]:
+    """Library members a dependency names: a bare `pkg` is the main library (`pkg`)."""
+    if qual is None:
+        return [pkg]
+    names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
+    return [n.strip() for n in names if n.strip()]
+
+
 def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[Dep]:
-    """Dependencies, leaving out the package itself and bare references to its sublibraries."""
+    """Dependencies, leaving out the package itself and bare references to its sublibraries.
+
+    `local` holds the names a bare dependency refers to internally; empty from cabal-version 3.4.
+    """
     found: dict[str, Dep] = {}
     for key, value, conds in entries:
         if key != "build-depends":
@@ -298,20 +424,50 @@ def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[De
             if not m or m.group(1) == self_name:
                 continue
             name = m.group(1)
-            if m.group(2) is None and name in local:
+            # an internal name shadows only the package's main-library member: `foo`, `foo:foo`.
+            # Any other member (`foo:bar`) still needs the external package.
+            if name in local and all(x == name for x in _dep_members(name, m.group(2))):
                 continue
-            cond = _cond(conds)
-            if name not in found:
-                found[name] = Dep(name, m.group(3).strip(), cond)
-            elif cond is None:
-                found[name].condition = None
-            elif found[name].condition is not None and found[name].condition != cond:
-                found[name].condition = f"({found[name].condition}) || ({cond})"
+            _add_dep(found, name, m.group(3).strip(), _cond(conds))
     return list(found.values())
 
 
-def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
-    """Sublibrary names referenced by build-depends as `<self>:<sub>` or a bare `<sub>`."""
+# Cabal's legacy exe name: alphanumerics, `_` and `+`, joined by single hyphens; may be quoted
+_TOOL_NAME = r"[A-Za-z0-9_+]+(?:-[A-Za-z0-9_+]+)*"
+_TOOL_RE = re.compile(rf'^"?({_TOOL_NAME})(?::({_TOOL_NAME}))?"?\s*(.*)$', re.DOTALL)
+
+
+def _parse_tools(entries, self_name: str, local_exes: Collection[str] = ()) -> list[Dep]:
+    """Build tools from `build-tool-depends` (`pkg:exe range`) and legacy `build-tools`.
+
+    A tool of this package itself (`self:exe`, or a bare name of one of its executables) is
+    skipped; a bare name equal to the package name is kept unless such an executable exists.
+    Dep.name is the tool's package (legacy bare names are the tool name).
+    """
+    found: dict[str, Dep] = {}
+    for key, value, conds in entries:
+        if key not in ("build-tool-depends", "build-tools"):
+            continue
+        for item in _split_commas(value):
+            m = _TOOL_RE.match(item)
+            if not m:
+                continue
+            name, exe = m.group(1), m.group(2)
+            if name == self_name if exe is not None else name in local_exes:
+                continue
+            _add_dep(found, name, m.group(3).strip().strip('"').strip(), _cond(conds))
+    return list(found.values())
+
+
+def _sublib_refs(
+    entries, self_name: str, known: set[str], bare_known: set[str] | None = None
+) -> set[str]:
+    """Sublibrary names referenced by build-depends as `<self>:<sub>` or a bare `<sub>`.
+
+    `bare_known` are the names a bare `<sub>` resolves to (default `known`; empty from
+    cabal-version 3.4, where a bare name is always the external package).
+    """
+    bare = known if bare_known is None else bare_known
     refs: set[str] = set()
     for key, value, _ in entries:
         if key != "build-depends":
@@ -321,30 +477,37 @@ def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
             if not m:
                 continue
             pkg, qual = m.group(1), m.group(2)
-            if qual is None:
-                if pkg in known:
-                    refs.add(pkg)
-            elif pkg == self_name:
-                names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
-                refs.update(n.strip() for n in names if n.strip() in known)
+            members = _dep_members(pkg, qual)
+            if pkg in bare and pkg in members:  # the internal name shadows the main-library member
+                refs.add(pkg)
+            if qual is not None and pkg == self_name:
+                refs.update(n for n in members if n in known)
     return refs
 
 
-def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[str]:
-    """Sublibraries reachable from the root components' build-depends.
+def _used_sublibs(
+    root_entries,
+    subs: dict[str, list],
+    self_name: str,
+    bare_internal: bool = True,
+    kept: Collection[str] = (),
+) -> set[str]:
+    """Sublibraries reachable from the root components' build-depends and from `kept`.
 
     Public sublibraries not used by any buildable component are stripped by design (recipes
-    ship only what the package's own components need).
+    ship only what the package's own components need). `kept` sublibraries are retained
+    regardless, so their own references count.
     """
     known = set(subs)
+    bare = known if bare_internal else set()
     used: set[str] = set()
-    todo = _sublib_refs(root_entries, self_name, known)
+    todo = _sublib_refs(root_entries, self_name, known, bare) | (set(kept) & known)
     while todo:
         name = todo.pop()
         if name in used:
             continue
         used.add(name)
-        todo |= _sublib_refs(subs[name], self_name, known) - used
+        todo |= _sublib_refs(subs[name], self_name, known, bare) - used
     return used
 
 
@@ -404,6 +567,7 @@ class _Parts:
     c_libs: dict
     overridden: frozenset[str]
     prune: bool = True
+    bare_internal: bool = True  # cabal-version < 3.4: a bare build-depends name may be a sublib
 
 
 @dataclass
@@ -438,7 +602,9 @@ def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
     live_subs = {n: e for n, e in parts.sublibs.items() if keep(e)}
     live_others = {k: e for k, e in parts.others.items() if keep(e)}
     roots = parts.library + [x for e in live_others.values() for x in e]
-    used = _used_sublibs(roots, live_subs, parts.name) | parts.unsafe  # never strip an unsafe name
+    # patches in play: strip nothing, so every sublibrary is kept; unsafe ones are always kept
+    kept = set(live_subs) if not parts.prune else parts.unsafe
+    used = _used_sublibs(roots, live_subs, parts.name, parts.bare_internal, kept) | parts.unsafe
     vals = dict(base)
     retained = [parts.library, *live_others.values(), *(live_subs.get(n, []) for n in used)]
     if parts.rule_active and _any_mapped_c_lib(retained, parts.c_libs):
@@ -507,7 +673,12 @@ def _boot_violations(
                 continue
             for item in _split_commas(value):
                 m = _DEP_RE.match(item)
-                if not m or m.group(2) is not None or m.group(1).lower() not in BOOT_VERSIONS:
+                if not m or m.group(1).lower() not in BOOT_VERSIONS:
+                    continue
+                # a qualified ref counts only when every member is the main library (`base:base`)
+                if any(
+                    x.lower() != m.group(1).lower() for x in _dep_members(m.group(1), m.group(2))
+                ):
                     continue
                 active = _active_oses(conds, vals, anywhere) & buildable
                 if not active:
@@ -599,15 +770,30 @@ def _unquote(word: str) -> str:
     return word
 
 
+def _pkgconfig_names(value: str) -> list[str]:
+    """Package names of a `pkgconfig-depends` value; a quoted name is unquoted and decoded."""
+    names: list[str] = []
+    for item in _split_commas(value):
+        item = item.strip()
+        if item.startswith('"'):
+            toks = _paths(item)
+            if toks:
+                names.append(toks[0])
+            continue
+        pm = _PKGCONFIG_RE.match(item)
+        if pm:
+            names.append(pm.group(1))
+    return names
+
+
 def _any_mapped_c_lib(entries_lists: Collection[list], c_libs: dict) -> bool:
     """Whether any component names a C library that `c_libs` maps to a conda package."""
     for entries in entries_lists:
         for key, value, _ in entries:
             if key == "pkgconfig-depends":
-                matches = (_PKGCONFIG_RE.match(i) for i in _split_commas(value))
-                names = [pm.group(1) for pm in matches if pm]
+                names = _pkgconfig_names(value)
             elif key == "extra-libraries":
-                names = [x for x in re.split(r"[,\s]+", value) if x]
+                names = _paths(value)
             else:
                 continue
             if any(c_libs.get(n) for n in names):
@@ -638,6 +824,7 @@ def parse_cabal(
     foreign: list[list] = []
     other_names: list[str] = []
     foreign_names: list[str] = []
+    exe_names: set[str] = set()
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     _check_no_braces(text)
@@ -645,9 +832,12 @@ def parse_cabal(
         m = _FIELD_RE.match(header)
         if m:
             key = m.group(1).lower()
-            if key not in fields:
-                parts = [m.group(2)] if m.group(2) else []
-                fields[key] = parts + [line.strip() for line in body]
+            parts = [m.group(2)] if m.group(2) else []
+            parts += [line.strip() for line in body]
+            if key in _LIST_FIELDS:  # monoidal: repeated occurrences concatenate
+                fields.setdefault(key, []).extend(parts)
+            elif key not in fields:
+                fields[key] = parts
             continue
         unquoted = _QUOTED_RE.sub('""', header)
         if "{" in unquoted or "}" in unquoted:
@@ -659,12 +849,16 @@ def parse_cabal(
         elif kind == "library" and len(words) == 1:
             library = _entries(body)
         elif kind == "library" and len(words) == 2:
-            sublibs[words[1]] = _entries(body)
+            # key by the unquoted name (what `pkg:name` references); the header token decides
+            # safety, so a quoted name (not stripped by the awk match) is never stripped
+            sub_name = _unquote(words[1])
+            sublibs[sub_name] = _entries(body)
             if not _SUBLIB_NAME_RE.match(words[1]):
-                unsafe.add(words[1])
+                unsafe.add(sub_name)
         elif kind == "executable" and len(words) > 1:
             executables.append(_entries(body))
             other_names.append(f"executable {words[1]}")
+            exe_names.add(_unquote(words[1]))
         elif kind == "foreign-library" and len(words) > 1:
             foreign.append(_entries(body))
             foreign_names.append(f"foreign-library {words[1]}")
@@ -701,7 +895,7 @@ def parse_cabal(
     lic = one("license")
     info.license = _LICENSES.get(lic, lic)
     files = fields.get("license-file", []) + fields.get("license-files", [])
-    info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
+    info.license_files = _unique(_paths("\n".join(files)))
     info.homepage = one("homepage")
     # package-level files that may live under a vendored dir (extra-source-files and
     # extra-doc-files are sdist-only, so they do not count)
@@ -728,6 +922,7 @@ def parse_cabal(
         c_libs=c_libs or {},
         overridden=frozenset(overrides),
         prune=prune,
+        bare_internal=_cabal_version(one("cabal-version")) < _BARE_EXTERNAL_FROM,
     )
     if prune:  # patches may rewrite bounds, so their presence (prune=False) skips the check
         _flip_boot_impossible_flags(info, overrides, comps)
@@ -749,26 +944,34 @@ def parse_cabal(
     extra_roots = [x for e in settled.live_others.values() for x in e]
     roots = entries + extra_roots
     used = settled.used
+    bare_local = sublibs if comps.bare_internal else {}
     for n, e in sub_entries.items():
-        info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))
+        info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, bare_local), n in used))
     # deps of used sublibraries are recipe deps; unused ones are stripped at build time
     used_entries = [x for n in sub_entries if n in used for x in sub_entries[n]]
     # executables and foreign libraries are built too, so their deps and native metadata count
-    info.deps = _parse_deps(roots + used_entries, info.name, sublibs)
+    info.deps = _parse_deps(roots + used_entries, info.name, bare_local)
+    info.build_tools = _parse_tools(roots + used_entries, info.name, exe_names)
+    # any dropped component (flag-pruned or unconditionally unbuildable, executables and foreign
+    # libraries included) leaves deps missing, whether or not a flag decided it
+    dropped_others = len(settled.live_others) < len(comps.others)
+    info.pruned = prune and (
+        bool(info.pruned_flags)
+        or dropped_others
+        or len(settled.live_subs) < len(sublibs)
+        or any(not s.used for s in info.sublibraries)
+    )
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []
     for key, value, conds in roots + used_entries:
         if key == "pkgconfig-depends":
-            for item in _split_commas(value):
-                pm = _PKGCONFIG_RE.match(item)
-                if pm:
-                    pc.append(pm.group(1))
+            pc.extend(_pkgconfig_names(value))
         elif key == "extra-libraries":
-            libs.extend(x for x in re.split(r"[,\s]+", value) if x)
+            libs.extend(_paths(value))
         elif key == "c-sources":
             info.c_sources.extend((x, _cond(conds)) for x in _paths(value))
-        if key in _PATH_KEYS:
+        if key not in _NON_REF_KEYS:
             info.source_refs.extend((x, _cond(conds)) for x in _paths(value))
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:

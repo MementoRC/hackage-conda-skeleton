@@ -9,6 +9,9 @@ context:
 {% for d in hs_deps %}
   <<d.var>>: "<<d.version>>"
 {% endfor %}
+{% for t in tool_versions %}
+  <<t.var>>: "<<t.version>>"
+{% endfor %}
   # m2- prefix for msys2 tool packages on non-unix, plain conda-forge names on unix
   m2: ${{ "m2-" if win else "" }}
   # unix-only: names ghc's own boot-lib dir (lib/ghc-<ver>/lib/<abi>)
@@ -64,6 +67,18 @@ requirements:
     - ${{ compiler('c') }}
     - ${{ stdlib('c') }}
     - ghc ==${{ ghc_version }}
+{% for t in tool_todos %}
+    # <<t>>
+{% endfor %}
+{% for t in build_tools %}
+{% if t.sel %}
+    - if: <<t.sel>>
+      then:
+        - <<t.name>><<(" ==${{ " ~ t.var ~ " }}") if t.version else "">>
+{% else %}
+    - <<t.name>><<(" ==${{ " ~ t.var ~ " }}") if t.version else "">>
+{% endif %}
+{% endfor %}
 {% if pkgconf %}
     - pkgconf
 {% endif %}

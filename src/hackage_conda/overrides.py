@@ -23,7 +23,8 @@ ALLOWED_KEYS = {
     "skip_non_unix",  # bool, adds `skip: win`
     "pre_build",  # raw shell lines placed before the platform block of build.sh
     "dep_versions",  # {hackage-name: version} for haskell-* deps
-    "drop_deps",  # hackage names to leave out of host/run
+    "drop_deps",  # hackage names to leave out of host/run (library deps only)
+    "drop_tools",  # build tool names (tool package, or legacy tool name) to leave out of build
     "test",  # {main_hs, expected_output, packages, check_body}
 }
 

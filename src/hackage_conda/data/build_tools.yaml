@@ -1,0 +1,80 @@
+# Haskell build tool (build-tool-depends package, or legacy build-tools name) -> conda-forge package.
+# A null value marks a tool that needs no package (it ships with ghc, or the compiler is present).
+# A value may also be a mapping keyed by platform class (unix, non-unix, osx, linux) whose values
+# are a conda name, null, or "!todo: <message>" (rendered as a TODO comment for that platform).
+# Unlisted tools become a haskell-<name> build dependency with a "TODO: verify build tool" comment;
+# a name that cannot be a conda package name only gets a "TODO: map build tool" comment.
+alex: alex
+happy: happy
+hsc2hs: null
+# lookup lower-cases the cabal name (exe names are case-sensitive, conda names are not), so
+# these keys match gtk2hsC2hs etc.; the legacy Gtk2Hs tool executables live in one package
+gtk2hsc2hs: haskell-gtk2hs-buildtools
+gtk2hstypegen: haskell-gtk2hs-buildtools
+gtk2hshookgenerator: haskell-gtk2hs-buildtools
+c2hs: haskell-c2hs
+cpphs: haskell-cpphs
+# `cabal-install:cabal` is an executable package, not a haskell-* library; a legacy
+# `build-tools: cabal` is the same executable (not the Cabal boot library)
+cabal-install: cabal
+cabal: cabal
+# PATH / system tools that legacy build-tools entries name
+pkg-config: pkg-config
+# the template always adds ${{ m2 }}sed (m2-sed on non-unix, where conda-forge has no plain sed)
+sed: null
+# the template always adds ${{ m2 }}bash (m2-bash on non-unix), which also provides sh
+bash: null
+sh: null
+make: make
+perl: perl
+# compiler('c') is always in requirements.build
+gcc: null
+cc: null
+# C++ needs its own compiler
+g++: ${{ compiler('cxx') }}
+c++: ${{ compiler('cxx') }}
+ghc: null
+# executables that ship with ghc (ghc is always in requirements.build)
+ghc-pkg: null
+runghc: &no_runghc
+  osx: "!todo: ghc on osx lacks runghc; patch the build to compile the generator"
+  unix: null
+  non-unix: null
+runhaskell: *no_runghc
+haddock: null
+hpc: null
+ghci: null
+# the template always adds ${{ m2 }}grep, ${{ m2 }}coreutils and (non-unix) m2-gawk
+grep: null
+egrep: null
+fgrep: null
+coreutils: null
+gawk: &gawk_tool
+  unix: gawk
+  non-unix: null
+awk: *gawk_tool
+cat: null
+cp: null
+mv: null
+rm: null
+ln: null
+ls: null
+mkdir: null
+rmdir: null
+chmod: null
+touch: null
+echo: null
+env: null
+head: null
+tail: null
+sort: null
+uniq: null
+tr: null
+cut: null
+wc: null
+basename: null
+dirname: null
+install: null
+test: null
+true: null
+false: null
