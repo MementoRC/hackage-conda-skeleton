@@ -51,11 +51,87 @@ def test_qualified_sublib_still_works_from_3_4():
     assert info.sublibraries[0].used is True
 
 
-def test_qualified_dep_on_shadowing_internal_name_is_internal_before_3_4():
+def test_qualified_dep_on_other_member_keeps_external_before_3_4():
     text = _shadow("3.0").replace("base, foo\n", "base, foo:bar\n", 1)
+    info = parse_cabal(text)
+    assert "foo" in _names(info)  # foo:bar is not the main-library member
+    assert info.sublibraries[0].used is False
+
+
+def test_qualified_set_with_main_member_is_both_before_3_4():
+    text = _shadow("3.0").replace("base, foo\n", "base, foo:{foo,bar}\n", 1)
+    info = parse_cabal(text)
+    assert "foo" in _names(info)  # bar is external
+    assert "foo-dep" in _names(info)  # the local sublib is used
+    assert info.sublibraries[0].used is True
+
+
+def test_qualified_main_member_only_is_internal_before_3_4():
+    text = _shadow("3.0").replace("base, foo\n", "base, foo:foo\n", 1)
     info = parse_cabal(text)
     assert _names(info) == {"base", "foo-dep"}
     assert info.sublibraries[0].used is True
+
+
+def test_unsafe_sublib_deps_count_as_used():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        'library "a b"\n  hs-source-dirs: x\n  build-depends: base, n:helper, odd-dep\n\n'
+        "library helper\n  build-depends: base, helper-dep\n"
+    )
+    info = parse_cabal(text)
+    assert {s.name: s.used for s in info.sublibraries} == {"a b": True, "helper": True}
+    assert {"odd-dep", "helper-dep"} <= _names(info)
+
+
+def test_sed_tool_is_not_emitted_on_its_own():
+    text = "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n  build-tools: sed\n"
+    build = generate_offline(text, "1", {})[1]["recipe.yaml"].split("  host:")[0]
+    assert "    - sed\n" not in build
+
+
+def test_cxx_tool_maps_to_cxx_compiler():
+    text = "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n  build-tools: g++\n"
+    build = generate_offline(text, "1", {})[1]["recipe.yaml"].split("  host:")[0]
+    assert "    - ${{ compiler('cxx') }}\n" in build
+
+
+def test_tool_pin_resolved_across_aliases():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: cabal\n  build-tool-depends: cabal-install:cabal\n"
+    )
+    ov = {"dep_versions": {"cabal-install": "3.10"}}
+    recipe = generate_offline(text, "1", ov)[1]["recipe.yaml"]
+    assert "    - cabal ==${{ tool_cabal_version }}\n" in recipe
+    assert 'tool_cabal_version: "3.10"' in recipe
+
+
+def test_conflicting_tool_pins_raise():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: cabal\n  build-tool-depends: cabal-install:cabal\n"
+    )
+    ov = {"dep_versions": {"cabal-install": "3.10", "cabal": "3.8"}}
+    with pytest.raises(ValueError, match="conflicting"):
+        generate_offline(text, "1", ov)
+
+
+def test_tool_context_key_collision_with_library_raises():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base, tool-alex\n"
+        "  build-tool-depends: alex:alex\n"
+    )
+    with pytest.raises(ValueError, match="tool_alex_version"):
+        generate_offline(text, "1", {})
+
+
+def test_quoted_path_decodes_escapes():
+    text = (
+        'name: n\nversion: 1\nlicense-file: "LICENSE \\"COPY\\".txt", "a\\\\b", plain\n\n'
+        "library\n  build-depends: base\n"
+    )
+    assert parse_cabal(text).license_files == ['LICENSE "COPY".txt', "a\\b", "plain"]
 
 
 def test_qualified_dep_on_same_name_is_external_from_3_4():
@@ -369,9 +445,13 @@ _PATH_TOOLS = (
 
 def test_path_tools_map_to_system_packages():
     build = generate_offline(_PATH_TOOLS, "1", {})[1]["recipe.yaml"].split("  host:")[0]
-    for tool in ("pkg-config", "sed", "make", "perl"):
+    for tool in ("pkg-config", "make", "perl"):
         assert f"    - {tool}\n" in build
-    for absent in ("haskell-sed", "haskell-make", "gcc", "g++", "c++", "haskell-cc", "haskell-ghc"):
+    assert "    - sed\n" not in build  # the template's ${{ m2 }}sed covers it
+    assert build.count("${{ m2 }}sed") == 1
+    assert build.count("    - ${{ compiler('cxx') }}\n") == 1  # g++ and c++ dedupe
+    assert build.count("compiler('c')") == 1
+    for absent in ("haskell-sed", "haskell-make", "gcc", "g++", "haskell-cc", "haskell-ghc"):
         assert absent not in build
     assert "    - haskell-mixed\n" in build
 

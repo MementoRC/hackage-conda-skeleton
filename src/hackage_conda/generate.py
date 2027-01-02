@@ -147,6 +147,7 @@ def build_tool_deps(
     out: list[dict[str, str]] = []
     todos: list[str] = []
     seen: set[tuple[str, str]] = set()
+    pins: dict[str, str] = {}
     for t in info.build_tools:
         key = t.name.lower()
         # the tool map comes first: a mapped tool is an executable package, never a boot library
@@ -169,18 +170,25 @@ def build_tool_deps(
             selector = os_selector(oses)
         if key not in tools:
             todos.append(f"TODO: verify build tool {t.name} is packaged as {conda}")
+        # aliases of one conda package share its pin: resolve before dedup drops an entry
+        pin = pinned.get(key) or pinned.get(conda.lower()) or ""
+        if pin and pins.setdefault(conda, pin) != pin:
+            raise ValueError(
+                f"conflicting dep_versions pins for build tool {conda}: {pins[conda]} vs {pin}"
+            )
         if (conda, selector) not in seen:
             seen.add((conda, selector))
-            version = pinned.get(key) or pinned.get(conda.lower()) or ""
             out.append(
                 {
                     "name": conda,
                     "sel": selector,
                     "guard": sel_guard(selector),
-                    "version": version,
+                    "version": "",
                     "var": "tool_" + re.sub(r"\W", "_", conda) + "_version",
                 }
             )
+    for entry in out:
+        entry["version"] = pins.get(entry["name"], "")
     return out, todos
 
 
@@ -499,6 +507,13 @@ def render_package(
     c_deps, unknown_c = _map_c_libs(info, c_libs)
     todo_comments += [f"TODO: map C dep {x}" for x in unknown_c]
     build_tools, tool_todos = build_tool_deps(info, ov, boot, flag_vals)
+    var_owners: dict[str, str] = {d["var"]: f"haskell-{d['name']}" for d in hs_deps}
+    for t in build_tools:
+        if var_owners.setdefault(t["var"], t["name"]) != t["name"]:
+            raise ValueError(
+                f"recipe context key {t['var']} is used by both {var_owners[t['var']]} "
+                f"and build tool {t['name']}"
+            )
     boot_comment = ""
     if boot_used and not c_deps and not unknown_c:
         verb = "is a ghc boot package" if len(boot_used) == 1 else "are ghc boot packages"

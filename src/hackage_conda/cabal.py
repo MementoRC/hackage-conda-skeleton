@@ -164,7 +164,11 @@ def _check_no_braces(text: str) -> None:
 
 def _paths(value: str) -> list[str]:
     """Cabal path list: `"quoted path"` is one item, otherwise commas/whitespace separate."""
-    return [q or p for q, p in re.findall(r'"([^"]*)"|([^,\s"]+)', value) if q or p]
+    found = re.findall(r'"((?:[^"\\]|\\.)*)"|([^,\s"]+)', value, re.DOTALL)
+    return [_PATH_ESCAPE_RE.sub(r"\1", q) if q else p for q, p in found if q or p]
+
+
+_PATH_ESCAPE_RE = re.compile(r'\\(["\\])')
 
 
 def _indent(line: str) -> int:
@@ -320,6 +324,14 @@ def _add_dep(found: dict[str, Dep], name: str, constraint: str, cond: str | None
         found[name].condition = f"({found[name].condition}) || ({cond})"
 
 
+def _dep_members(pkg: str, qual: str | None) -> list[str]:
+    """Library members a dependency names: a bare `pkg` is the main library (`pkg`)."""
+    if qual is None:
+        return [pkg]
+    names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
+    return [n.strip() for n in names if n.strip()]
+
+
 def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[Dep]:
     """Dependencies, leaving out the package itself and bare references to its sublibraries.
 
@@ -334,8 +346,9 @@ def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[De
             if not m or m.group(1) == self_name:
                 continue
             name = m.group(1)
-            # a shadowing internal name wins over the package, qualified (`foo:bar`) or not
-            if name in local:
+            # an internal name shadows only the package's main-library member: `foo`, `foo:foo`.
+            # Any other member (`foo:bar`) still needs the external package.
+            if name in local and all(x == name for x in _dep_members(name, m.group(2))):
                 continue
             _add_dep(found, name, m.group(3).strip(), _cond(conds))
     return list(found.values())
@@ -386,26 +399,31 @@ def _sublib_refs(
             if not m:
                 continue
             pkg, qual = m.group(1), m.group(2)
-            if pkg in bare:  # the internal name shadows the package, even as `pkg:lib`
+            members = _dep_members(pkg, qual)
+            if pkg in bare and pkg in members:  # the internal name shadows the main-library member
                 refs.add(pkg)
-            elif qual is not None and pkg == self_name:
-                names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
-                refs.update(n.strip() for n in names if n.strip() in known)
+            if qual is not None and pkg == self_name:
+                refs.update(n for n in members if n in known)
     return refs
 
 
 def _used_sublibs(
-    root_entries, subs: dict[str, list], self_name: str, bare_internal: bool = True
+    root_entries,
+    subs: dict[str, list],
+    self_name: str,
+    bare_internal: bool = True,
+    kept: Collection[str] = (),
 ) -> set[str]:
-    """Sublibraries reachable from the root components' build-depends.
+    """Sublibraries reachable from the root components' build-depends and from `kept`.
 
     Public sublibraries not used by any buildable component are stripped by design (recipes
-    ship only what the package's own components need).
+    ship only what the package's own components need). `kept` sublibraries are retained
+    regardless, so their own references count.
     """
     known = set(subs)
     bare = known if bare_internal else set()
     used: set[str] = set()
-    todo = _sublib_refs(root_entries, self_name, known, bare)
+    todo = _sublib_refs(root_entries, self_name, known, bare) | (set(kept) & known)
     while todo:
         name = todo.pop()
         if name in used:
@@ -506,9 +524,9 @@ def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
     live_subs = {n: e for n, e in parts.sublibs.items() if keep(e)}
     live_others = {k: e for k, e in parts.others.items() if keep(e)}
     roots = parts.library + [x for e in live_others.values() for x in e]
-    used = _used_sublibs(roots, live_subs, parts.name, parts.bare_internal) | parts.unsafe
-    if not parts.prune:
-        used |= set(live_subs)  # patches in play: strip nothing, so every sublibrary's deps count
+    # patches in play: strip nothing, so every sublibrary is kept; unsafe ones are always kept
+    kept = set(live_subs) if not parts.prune else parts.unsafe
+    used = _used_sublibs(roots, live_subs, parts.name, parts.bare_internal, kept) | parts.unsafe
     vals = dict(base)
     retained = [parts.library, *live_others.values(), *(live_subs.get(n, []) for n in used)]
     if parts.rule_active and _any_mapped_c_lib(retained, parts.c_libs):

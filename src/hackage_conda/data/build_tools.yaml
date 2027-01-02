@@ -11,12 +11,14 @@ cabal-install: cabal
 cabal: cabal
 # PATH / system tools that legacy build-tools entries name
 pkg-config: pkg-config
-sed: sed
+# the template always adds ${{ m2 }}sed (m2-sed on non-unix, where conda-forge has no plain sed)
+sed: null
 make: make
 perl: perl
-# compilers are already in requirements.build
+# compiler('c') is always in requirements.build
 gcc: null
-g++: null
 cc: null
-c++: null
+# C++ needs its own compiler
+g++: ${{ compiler('cxx') }}
+c++: ${{ compiler('cxx') }}
 ghc: null
