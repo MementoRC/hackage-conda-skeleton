@@ -155,6 +155,17 @@ def test_flipped_flag_prunes_with_flipped_value():
     assert info.pruned_flags == {"new": False}
 
 
+@pytest.mark.parametrize("qual", ["base:base", "base:{base}"])
+def test_qualified_main_library_boot_ref_flips_flag(qual):
+    text = (
+        "cabal-version: 3.4\nname: n\nversion: 1\n\nflag legacy\n  default: True\n\n"
+        f"library\n  if flag(legacy)\n    build-depends: {qual} < 4.20\n"
+        "  else\n    build-depends: base >= 4.20\n"
+    )
+    info = parse_cabal(text)
+    assert [(f.name, f.default) for f in info.flags] == [("legacy", False)]
+
+
 def test_manual_flag_is_never_flipped():
     assert "-f new" in _boot_sh(_boot_cabal(manual=True))
 

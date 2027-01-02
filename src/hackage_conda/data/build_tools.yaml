@@ -25,3 +25,42 @@ cc: null
 g++: ${{ compiler('cxx') }}
 c++: ${{ compiler('cxx') }}
 ghc: null
+# executables that ship with ghc (ghc is always in requirements.build)
+ghc-pkg: null
+runghc: null
+runhaskell: null
+haddock: null
+hpc: null
+ghci: null
+# the template always adds ${{ m2 }}grep, ${{ m2 }}coreutils and (non-unix) m2-gawk
+grep: null
+egrep: null
+fgrep: null
+coreutils: null
+gawk: null
+awk: null
+cat: null
+cp: null
+mv: null
+rm: null
+ln: null
+ls: null
+mkdir: null
+rmdir: null
+chmod: null
+touch: null
+echo: null
+env: null
+head: null
+tail: null
+sort: null
+uniq: null
+tr: null
+cut: null
+wc: null
+basename: null
+dirname: null
+install: null
+test: null
+true: null
+false: null

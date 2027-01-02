@@ -103,6 +103,65 @@ class CabalInfo:
     build_tools: list[Dep] = field(default_factory=list)
 
 
+_OPTION_KEYS = frozenset(
+    {
+        "cc-options",
+        "cpp-options",
+        "cxx-options",
+        "ld-options",
+        "ghc-options",
+        "ghc-prof-options",
+        "ghc-shared-options",
+        "asm-options",
+        "cmm-options",
+    }
+)
+# flag prefixes that glue a directory or file to the flag; longest first
+_OPTION_PREFIXES = tuple(
+    sorted(
+        (
+            "-I",
+            "-L",
+            "-i",
+            "-iquote",
+            "-isystem",
+            "-idirafter",
+            "-include",
+            "-imacros",
+            "-optc-I",
+            "-optc-L",
+            "-optP-I",
+            "-optl-L",
+            "-optl-I",
+            "-optcxx-I",
+            "-optCmm-I",
+            "-optc-include",
+            "-optP-include",
+            "-Wl,-rpath,",
+            "-rpath",
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def _option_paths(value: str) -> list[str]:
+    """Candidate paths in compiler/linker option fields, over-inclusively.
+
+    Every token is a candidate as is (covers `-I dir`, `-include path`, bare paths) and, when it
+    starts with a known flag prefix, also with that prefix stripped (`-Idir`, `-optc-Idir`).
+    """
+    out: list[str] = []
+    for tok in _paths(value):
+        out.append(tok)
+        for pre in _OPTION_PREFIXES:
+            if tok.startswith(pre) and len(tok) > len(pre):
+                out.append(tok[len(pre) :].removeprefix("="))
+                break
+    return out
+
+
 _PATH_KEYS = frozenset(
     {
         "c-sources",
@@ -639,7 +698,12 @@ def _boot_violations(
                 continue
             for item in _split_commas(value):
                 m = _DEP_RE.match(item)
-                if not m or m.group(2) is not None or m.group(1).lower() not in BOOT_VERSIONS:
+                if not m or m.group(1).lower() not in BOOT_VERSIONS:
+                    continue
+                # a qualified ref counts only when every member is the main library (`base:base`)
+                if any(
+                    x.lower() != m.group(1).lower() for x in _dep_members(m.group(1), m.group(2))
+                ):
                     continue
                 active = _active_oses(conds, vals, anywhere) & buildable
                 if not active:
@@ -919,6 +983,8 @@ def parse_cabal(
             info.c_sources.extend((x, _cond(conds)) for x in _paths(value))
         if key in _PATH_KEYS:
             info.source_refs.extend((x, _cond(conds)) for x in _paths(value))
+        elif key in _OPTION_KEYS:
+            info.source_refs.extend((x, _cond(conds)) for x in _option_paths(value))
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:
         if key == "exposed-modules":

@@ -166,6 +166,22 @@ def test_shell_build_tools_need_no_package():
     assert "haskell-sh" not in recipe
 
 
+_SUPPLIED_TOOLS = [
+    "ghc-pkg", "runghc", "runhaskell", "haddock", "hpc", "grep", "coreutils", "gawk", "awk",
+    "sed", "bash", "sh", "ghc", "hsc2hs",
+]  # fmt: skip
+
+
+def test_tools_supplied_by_template_or_ghc_emit_no_package():
+    text = (
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  build-tools: {', '.join(_SUPPLIED_TOOLS)}\n"
+    )
+    recipe = generate_offline(text, "1", {})[1]["recipe.yaml"]
+    assert "haskell-" not in recipe.replace("haskell-n", "")
+    assert "build tool" not in recipe
+
+
 def test_dep_versions_pin_on_null_mapped_tool_raises():
     text = (
         "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
@@ -553,6 +569,42 @@ def test_dir_reference_keeps_literal_apostrophes():
     assert dir_still_referenced(_refs("zlib'/x.c"), "zlib'", {})
     assert not dir_still_referenced(_refs("zlib/x.c"), "zlib'", {})
     assert not dir_still_referenced(_refs("zlib'/x.c"), "zlib", {})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cc-options", "-include zlib/compat.h"),
+        ("cc-options", "-Izlib"),
+        ("cc-options", "-I zlib/inc"),
+        ("cpp-options", "-iquote zlib"),
+        ("cxx-options", "-isystem ./zlib"),
+        ("ld-options", "-Lzlib/lib"),
+        ("ghc-options", "-optc-Izlib/inc"),
+        ("asm-options", "zlib/x.h"),
+        ("cmm-options", "-Izlib"),
+        ("extra-lib-dirs", "zlib/lib"),
+        ("include-dirs", "zlib"),
+        ("install-includes", "zlib/zlib.h"),
+    ],
+)
+def test_option_fields_count_as_dir_references(field, value):
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  {field}: {value}\n"
+    )
+    assert dir_still_referenced(parse_cabal(text), "zlib", {})
+
+
+def test_option_reference_keeps_vendored_zlib():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  extra-libraries: z\n  c-sources: cbits/wrapper.c\n  cc-options: -include zlib/compat.h\n"
+    )
+    info = parse_cabal(text)
+    assert dir_still_referenced(info, "zlib", {})
+    assert not dir_still_referenced(info, "zlibx", {})
+    assert not dir_still_referenced(parse_cabal(text.replace("zlib/", "zlibx/")), "zlib", {})
 
 
 def test_double_quotes_stripped_at_parse_time():
