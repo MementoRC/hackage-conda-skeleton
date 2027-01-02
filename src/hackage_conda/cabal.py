@@ -85,7 +85,7 @@ class CabalInfo:
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
     sublibraries: list[Sublibrary] = field(default_factory=list)
-    # manual flag values that pruned a component at parse time
+    # flag values that pruned a component at parse time
     pruned_flags: dict[str, bool] = field(default_factory=dict)
 
 
@@ -279,13 +279,14 @@ def is_c_lib_flag(name: str) -> bool:
 
 
 def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
-    """Conservative pruning: None keeps the component, else the manual flags the decision used.
+    """Conservative pruning: None keeps the component, else the flags the decision used.
 
     Over-inclusion is safe, under-inclusion breaks builds, so a component is dropped only for
-    a `buildable: False` that is unconditional, or conditional purely on manual flags (Cabal
-    never flips those) with a definite value (override or default) that make it hold.
-    Automatic flags (Cabal's configure may flip them), impl() (version handling is deferred),
-    os(), arch(), compound or unparsable conditions never drive pruning.
+    a `buildable: False` that is unconditional, or conditional purely on flags with a definite
+    value (override or default) that make it hold. build.sh pins every flag to that value, so
+    Cabal's solver cannot flip automatic flags either.
+    impl() (version handling is deferred), os(), arch(), compound or unparsable conditions
+    never drive pruning.
     """
     for key, value, conds in entries:
         if key != "buildable" or value.strip().lower() != "false":
@@ -393,14 +394,14 @@ def parse_cabal(text: str, flag_overrides: Collection[tuple[str, bool]] = ()) ->
     info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
     info.homepage = one("homepage")
 
-    # Only manual flags have a definite value for pruning (override, else default).
+    # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
     # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.
     overridden = {n.lower() for n, _ in flag_overrides}
     rule_active = any(f.name == "pkg-config" for f in info.flags)
     manual_vals = {
         f.name: f.default
         for f in info.flags
-        if f.manual and not (rule_active and is_c_lib_flag(f.name) and f.name not in overridden)
+        if not (rule_active and is_c_lib_flag(f.name) and f.name not in overridden)
     }
     manual_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in manual_vals)
 

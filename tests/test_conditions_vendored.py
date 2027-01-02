@@ -105,7 +105,7 @@ def test_zlib_new_drops_clib_and_pins_manual_flags():
         "  --package-db=clear --package-db=global \\\n"
         "  -f-bundled-c-zlib -f-non-blocking-ffi -f pkg-config \\\n"
     ) in sh
-    assert "# manual cabal flags pinned explicitly" in sh
+    assert "# cabal flags pinned explicitly" in sh
     configure_args = sh.split("./Setup configure")[1].split("--enable-library")[0]
     assert 'package-db="${DB}"' not in configure_args
     assert "TODO: review cabal flag" not in sh
@@ -211,14 +211,14 @@ def test_vendored_dir_kept_for_conditional_refs():
     assert "zlib.unused" not in _render(cabal, {"zlib": ["zlib/x.cc"]})
 
 
-def test_vendored_dir_kept_when_ref_gated_by_unpinned_automatic_flag():
+def test_vendored_dir_renamed_when_ref_gated_by_pinned_automatic_flag():
     cabal = ZLIB_EXE_ONLY.replace(
         "  c-sources: zlib/compat.c\n  include-dirs: zlib\n",
         "  if flag(bundled)\n    c-sources: zlib/compat.c\n",
     ).replace("library", "flag bundled\n  default: False\n  manual: False\n\nlibrary", 1)
     sh = _render(cabal, {"zlib": ["zlib/compat.c"]})
-    assert "zlib.unused" not in sh
-    assert "# vendored zlib/ kept:" in sh
+    assert "-f-bundled" in sh
+    assert "mv -- zlib zlib.unused\n" in sh
 
 
 def test_vendored_dir_in_extra_source_files_only_is_renamed():

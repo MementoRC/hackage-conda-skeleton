@@ -288,11 +288,12 @@ def test_manual_flag_default_disables_component_pruned():
     assert info.pruned_flags == {"exe": False}
 
 
-def test_automatic_flag_default_disables_component_kept():
-    flag = "flag exe\n  default: False\n"
+def test_automatic_flag_default_disables_component_pruned():
+    flag = "flag exe\n  default: False\n\n"
     info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"))
-    assert "exe-dep" in _deps(info)
-    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"), [("exe", False)])
+    assert "exe-dep" not in _deps(info)
+    assert info.pruned_flags == {"exe": False}
+    info = parse_cabal(_exe_text(flag, "  if !flag(exe)\n    buildable: False\n"), [("exe", True)])
     assert "exe-dep" in _deps(info)
 
 

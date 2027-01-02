@@ -147,16 +147,11 @@ def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
 
 
 def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[tuple[str, bool]]:
-    """Effective assignments, sorted by name: every flag off its default or explicitly overridden,
-    plus every manual flag when there are no overrides."""
+    """Effective assignments, sorted by name: every declared flag (automatic and manual) pinned to
+    its resolved value, plus overrides naming flags the cabal file does not declare."""
     overrides = dict(parse_flag_overrides(ov.get("flags", [])))
-    pin_manual = "flags" not in ov
     known = {f.name for f in info.flags}
-    out = {
-        f.name: vals[f.name]
-        for f in info.flags
-        if f.name in overrides or vals[f.name] != f.default or (pin_manual and f.manual)
-    }
+    out = {f.name: vals[f.name] for f in info.flags}
     out.update((n, on) for n, on in overrides.items() if n not in known)
     return sorted(out.items())
 
@@ -360,10 +355,9 @@ def render_package(
     flags = shell_flag_args(flag_args(info, ov, flag_vals))
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
-        flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
-    # automatic flags left at default are solver-chosen at configure time: not safe to evaluate
-    pinned = {n for n, _ in flag_args(info, ov, flag_vals)}
-    fixed_flags = {f.name: flag_vals[f.name] for f in info.flags if f.manual or f.name in pinned}
+        flags_comment = "cabal flags pinned explicitly so the solver cannot change them"
+    # every flag is pinned in build.sh, so all resolved values are fixed
+    fixed_flags = dict(flag_vals)
     vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
     # dir names come from the tarball: quote them for the shell, end option parsing with `--`
     pre_build = [

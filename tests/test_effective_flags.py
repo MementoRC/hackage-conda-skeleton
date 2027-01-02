@@ -89,6 +89,42 @@ def test_c_lib_flippable_flag_does_not_prune_component():
     assert "haskell-exe-dep" in out["recipe.yaml"]
 
 
+AUTO = """\
+name: n
+version: 1
+
+flag on-flag
+  default: True
+
+flag off-flag
+  default: False
+
+library
+  build-depends: base
+"""
+
+
+def _auto_sh(ov):
+    info = parse_cabal(AUTO)
+    return render_package(info, "1", "s", None, "r", ov, boot=set(), c_libs={})["build.sh"]
+
+
+def test_automatic_flags_pinned_to_default():
+    sh = _auto_sh({})
+    assert "-f-off-flag -f on-flag" in sh
+
+
+def test_override_flips_automatic_flag_pin():
+    sh = _auto_sh({"flags": ["-f -on-flag", "-f off-flag"]})
+    assert "-f off-flag -f-on-flag" in sh
+
+
+def test_c_lib_flippable_flag_pinned_when_not_overridden():
+    sh = _sh({})
+    assert "-f-bundled-c-z" in sh
+    assert "-f pkg-config" in sh
+
+
 def test_override_still_prunes_and_contradiction_raises():
     info = parse_cabal(PRUNE, [("pkg-config", False)])
     assert info.pruned_flags == {"pkg-config": False}
