@@ -12,9 +12,16 @@ capped at 50). Brace version sets are rejected, as in Cabal's condition parser.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 GHC_VERSION = (9, 10, 3)
+# GHC 9.10.3 release notes, included libraries; unlisted packages are never judged unsatisfiable.
+BOOT_VERSIONS = {
+    "base": (4, 20, 2, 0),
+    "ghc-prim": (0, 12, 0),
+    "template-haskell": (2, 22, 0, 0),
+}
 OSES = ("linux", "osx", "windows")
 ARCHES = ("x86_64", "aarch64")
 
@@ -105,8 +112,9 @@ def _upper_bound(want: tuple[int, ...]) -> tuple[int, ...]:
 class _RangeParser:
     """Cabal version-range grammar, evaluated against GHC_VERSION."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, have: tuple[int, ...] = GHC_VERSION):
         self.text = text
+        self.have = have
         self.toks: list[str] = []
         pos = 0
         depth = 0
@@ -168,7 +176,7 @@ class _RangeParser:
         raise CondError(f"unsupported impl constraint: {self.text!r}")
 
     def _test(self, op: str, ver: str) -> bool:
-        have = GHC_VERSION
+        have = self.have
         if not ver[0].isdigit():
             raise CondError(f"unsupported impl constraint: {self.text!r}")
         if ver.endswith("*"):
@@ -179,6 +187,7 @@ class _RangeParser:
         want = _version(ver.split("-", 1)[0])
         if op == "^>=":
             return want <= have < _upper_bound(want)
+        # Cabal orders versions lexicographically on component lists, with no zero padding
         return {
             ">=": have >= want,
             "<=": have <= want,
@@ -186,6 +195,35 @@ class _RangeParser:
             "<": have < want,
             ">": have > want,
         }[op]
+
+
+_SPLIT_OPS = re.compile(r"\^>=|>=|<=|==|&&|\|\||<|>")
+_VERSION_SET_RE = re.compile(r"(==|\^>=)[ \t]*\{([^{}]*)\}")
+_PLAIN_VERSION = re.compile(rf"{_NUM}(?:\.{_NUM})*")
+
+
+def _expand_version_sets(text: str) -> str:
+    """Rewrite `== {a, b}` / `^>= {a, b}` (cabal-version >= 3.0) as `(== a || == b)`."""
+
+    def repl(m: re.Match[str]) -> str:
+        items = [i.strip(_WS) for i in m.group(2).split(",")]
+        if not all(_PLAIN_VERSION.fullmatch(i) for i in items):
+            raise CondError(f"unsupported version set: {text!r}")
+        return "(" + " || ".join(f"{m.group(1)} {i}" for i in items) + ")"
+
+    return _VERSION_SET_RE.sub(repl, text)
+
+
+def version_in_range(constraint: str, have: tuple[int, ...], allow_sets: bool = False) -> bool:
+    """Whether version `have` satisfies a Cabal version range (empty means any).
+
+    `allow_sets` accepts `== {a, b}` and `^>= {a, b}`, valid in build-depends only.
+    """
+    text = constraint.strip(_WS)
+    if allow_sets:
+        # build-depends ranges tokenise operators one by one (`>=4.9&&<5` is valid there)
+        text = _SPLIT_OPS.sub(r" \g<0> ", _expand_version_sets(text)).strip(_WS)
+    return _RangeParser(text, have).parse() if text else True
 
 
 def _impl(arg: str) -> bool:
@@ -201,9 +239,15 @@ def _impl(arg: str) -> bool:
 
 class _Parser:
     def __init__(
-        self, toks: list[tuple[str, object]], flags: dict[str, bool], os_name: str, arch: str
+        self,
+        toks: list[tuple[str, object]],
+        flags: dict[str, bool],
+        os_name: str,
+        arch: str,
+        impls: dict[str, bool] | None = None,
     ):
         self.toks = toks
+        self.impls = impls
         self.flags = flags
         self.os_name = os_name
         self.arch = arch
@@ -260,6 +304,9 @@ class _Parser:
 
     def _call(self, kind: str, arg: str) -> bool:
         if kind == "impl":
+            if self.impls is not None:
+                _impl(arg)  # still validates the argument
+                return self.impls[arg]
             return _impl(arg)
         arg = arg.lower()
         if kind == "flag":
@@ -271,20 +318,51 @@ class _Parser:
         return arg == self.arch
 
 
-def condition_oses(cond: str, flags: dict[str, bool]) -> frozenset[str]:
-    """OS names (linux/osx/windows) on which `cond` holds, for ghc on x86_64 and aarch64."""
+def condition_oses(
+    cond: str,
+    flags: dict[str, bool],
+    impls: dict[str, bool] | None = None,
+    any_arch: bool = False,
+) -> frozenset[str]:
+    """OS names (linux/osx/windows) on which `cond` holds, for ghc on x86_64 and aarch64.
+
+    `impls` maps each impl() argument to an assumed truth value instead of evaluating it.
+    With `any_arch` an OS counts if the condition holds on some architecture, instead of
+    raising when the architectures disagree.
+    """
     fl = {k.lower(): v for k, v in flags.items()}
     toks = _tokens(cond)
     result: set[str] = set()
     for os_name in OSES:
         try:
-            vals = {_Parser(toks, fl, os_name, arch).parse() for arch in ARCHES}
+            vals = {_Parser(toks, fl, os_name, arch, impls).parse() for arch in ARCHES}
         except RecursionError as exc:
             raise CondError("condition nested too deeply") from exc
-        if len(vals) > 1:
+        if len(vals) > 1 and not any_arch:
             raise CondError("condition differs by architecture")
-        if vals == {True}:
+        if True in vals:
             result.add(os_name)
+    return frozenset(result)
+
+
+_MAX_FREE_FLAGS = 10
+
+
+def condition_oses_any_flags(cond: str) -> frozenset[str]:
+    """OS names on which `cond` can hold for some value of each flag and impl() it mentions.
+
+    impl() terms are free: a patch may change them, so they never rule a condition out.
+    """
+    toks = _tokens(cond)
+    names = sorted({str(a).lower() for k, a in toks if k == "flag"})
+    impl_args = sorted({str(a) for k, a in toks if k == "impl"})
+    if len(names) + len(impl_args) > _MAX_FREE_FLAGS:
+        raise CondError("too many flags to enumerate")
+    result: set[str] = set()
+    for values in itertools.product((False, True), repeat=len(names) + len(impl_args)):
+        flags = dict(zip(names, values[: len(names)], strict=True))
+        impls = dict(zip(impl_args, values[len(names) :], strict=True))
+        result |= condition_oses(cond, flags, impls, any_arch=True)
     return frozenset(result)
 
 

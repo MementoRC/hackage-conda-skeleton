@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from . import mapping
 from .cabal import CabalInfo, Dep, is_c_lib_flag, parse_cabal
-from .conditions import OSES, CondError, condition_oses, os_selector
+from .conditions import OSES, CondError, condition_oses, condition_oses_any_flags, os_selector
 from .hackage import Hackage
 
 GHC_VERSION = "9.10.3"
@@ -96,6 +96,34 @@ def hs_dependencies(
     return deps
 
 
+def select_deps(
+    info: CabalInfo, ov: dict, boot: set[str] | None, flag_vals: dict[str, bool]
+) -> list[Dep]:
+    """The haskell deps a recipe renders; shared by version lookup and rendering.
+
+    Patches may change flag defaults and flag conditions, so with patches flags count as unknown:
+    a dep is left out only if os()/arch() make its condition false on every platform for every
+    flag value. impl() is not judged either, since a patch may change it.
+    """
+    if not ov.get("patches"):
+        return hs_dependencies(info, ov, boot, flag_vals)
+    return [d for d in hs_dependencies(info, ov, boot) if _possible_anywhere(d)]
+
+
+def _oses_any_flags(dep: Dep) -> frozenset[str] | None:
+    """OSes a dep can apply to with flags and impl() free; None when unevaluable."""
+    if dep.condition is None:
+        return frozenset(OSES)
+    try:
+        return condition_oses_any_flags(dep.condition)
+    except CondError:
+        return None
+
+
+def _possible_anywhere(dep: Dep) -> bool:
+    return _oses_any_flags(dep) != frozenset()
+
+
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
 _FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_][A-Za-z0-9_-]*)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
@@ -147,16 +175,11 @@ def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
 
 
 def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[tuple[str, bool]]:
-    """Effective assignments, sorted by name: every flag off its default or explicitly overridden,
-    plus every manual flag when there are no overrides."""
+    """Effective assignments, sorted by name: every declared flag (automatic and manual) pinned to
+    its resolved value, plus overrides naming flags the cabal file does not declare."""
     overrides = dict(parse_flag_overrides(ov.get("flags", [])))
-    pin_manual = "flags" not in ov
     known = {f.name for f in info.flags}
-    out = {
-        f.name: vals[f.name]
-        for f in info.flags
-        if f.name in overrides or vals[f.name] != f.default or (pin_manual and f.manual)
-    }
+    out = {f.name: vals[f.name] for f in info.flags}
     out.update((n, on) for n, on in overrides.items() if n not in known)
     return sorted(out.items())
 
@@ -330,12 +353,16 @@ def render_package(
     test = ov.get("test", {})
 
     pinned = ov.get("dep_versions", {})
-    kept = hs_dependencies(info, ov, boot, flag_vals)
+    patched = bool(ov.get("patches"))  # patches may change the .cabal: keep every conditional dep
+    kept = select_deps(info, ov, boot, flag_vals)
     dropped = [d.name for d in hs_dependencies(info, ov, boot) if d not in kept]
     hs_deps = []
     todo_comments = []
     for d in kept:
-        oses = dep_oses(d, flag_vals)
+        # patched: the same free-flags/free-impl() OS evaluation that selected the dep
+        oses = _oses_any_flags(d) if patched else dep_oses(d, flag_vals)
+        # selectors stay even when patched: emitting OS-specific deps everywhere would be
+        # unsolvable, so patches that change os() conditions need explicit overrides
         selector = ""
         if oses is None:
             todo_comments.append(
@@ -353,18 +380,20 @@ def render_package(
             }
         )
     dropped_comment = (
-        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms with the resolved flags"
+        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms "
+        + ("for any flag values" if patched else "with the resolved flags")
         if dropped
         else ""
     )
     flags = shell_flag_args(flag_args(info, ov, flag_vals))
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
-        flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
-    # automatic flags left at default are solver-chosen at configure time: not safe to evaluate
-    pinned = {n for n, _ in flag_args(info, ov, flag_vals)}
-    fixed_flags = {f.name: flag_vals[f.name] for f in info.flags if f.manual or f.name in pinned}
+        flags_comment = "cabal flags pinned explicitly so the solver cannot change them"
+    # every flag is pinned in build.sh, so all resolved values are fixed
+    fixed_flags = dict(flag_vals)
     vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
+    if patched:
+        vendored_libs = []  # patches may make the vendored dirs necessary: never rename them
     # dir names come from the tarball: quote them for the shell, end option parsing with `--`
     pre_build = [
         f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
@@ -475,10 +504,21 @@ def render_package(
     }
 
 
+def _parse_for_overrides(cabal_text: str, ov: dict) -> CabalInfo:
+    """Parse with the override flags. Patches may rewrite the .cabal file Setup reads and their
+    content is not known here, so any patch disables component pruning (flags stay pinned)."""
+    return parse_cabal(
+        cabal_text,
+        parse_flag_overrides(ov.get("flags", [])),
+        prune=not ov.get("patches"),
+        c_libs=mapping.load_c_libs(),
+    )
+
+
 def _resolve_dep_versions(info: CabalInfo, ov: dict, hackage: Hackage) -> dict[str, str]:
     out: dict[str, str] = {}
     flags = resolve_flags(info, ov, mapping.load_c_libs())
-    for d in hs_dependencies(info, ov, flags=flags):
+    for d in select_deps(info, ov, None, flags):
         if d.name in ov.get("dep_versions", {}):
             continue
         try:
@@ -493,7 +533,7 @@ def generate_from_hackage(
 ) -> tuple[CabalInfo, dict[str, str]]:
     version = version or hackage.latest_version(name)
     cabal_text = hackage.cabal_text(name, version)
-    info = parse_cabal(cabal_text, parse_flag_overrides(ov.get("flags", [])))
+    info = _parse_for_overrides(cabal_text, ov)
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
@@ -514,7 +554,7 @@ def generate_from_hackage(
 def generate_offline(
     cabal_text: str, version: str | None, ov: dict
 ) -> tuple[CabalInfo, dict[str, str]]:
-    info = parse_cabal(cabal_text, parse_flag_overrides(ov.get("flags", [])))
+    info = _parse_for_overrides(cabal_text, ov)
     version = version or info.version
     files = render_package(
         info, version, PLACEHOLDER_SHA, None, PLACEHOLDER_SHA, ov, placeholder_hashes=True
