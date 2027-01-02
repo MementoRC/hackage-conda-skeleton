@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
+import shlex
 import textwrap
 import unicodedata
 from pathlib import Path
@@ -12,8 +14,8 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from . import mapping
-from .cabal import CabalInfo, Dep, parse_cabal
-from .conditions import OSES, CondError, condition_oses, os_selector
+from .cabal import CabalInfo, Dep, is_c_lib_flag, parse_cabal
+from .conditions import OSES, CondError, condition_oses, condition_oses_any_flags, os_selector
 from .hackage import Hackage
 
 GHC_VERSION = "9.10.3"
@@ -47,6 +49,7 @@ def _env() -> Environment:
         autoescape=False,
     )
     env.filters["yq"] = yq
+    env.filters["sh"] = shlex.quote
     return env
 
 
@@ -93,7 +96,36 @@ def hs_dependencies(
     return deps
 
 
-_FLAG_OVERRIDE_RE = re.compile(r"^-f\s*([+-]?)([A-Za-z0-9_-]+)$")
+def select_deps(
+    info: CabalInfo, ov: dict, boot: set[str] | None, flag_vals: dict[str, bool]
+) -> list[Dep]:
+    """The haskell deps a recipe renders; shared by version lookup and rendering.
+
+    Patches may change flag defaults and flag conditions, so with patches flags count as unknown:
+    a dep is left out only if os()/arch() make its condition false on every platform for every
+    flag value. impl() is not judged either, since a patch may change it.
+    """
+    if not ov.get("patches"):
+        return hs_dependencies(info, ov, boot, flag_vals)
+    return [d for d in hs_dependencies(info, ov, boot) if _possible_anywhere(d)]
+
+
+def _oses_any_flags(dep: Dep) -> frozenset[str] | None:
+    """OSes a dep can apply to with flags and impl() free; None when unevaluable."""
+    if dep.condition is None:
+        return frozenset(OSES)
+    try:
+        return condition_oses_any_flags(dep.condition)
+    except CondError:
+        return None
+
+
+def _possible_anywhere(dep: Dep) -> bool:
+    return _oses_any_flags(dep) != frozenset()
+
+
+_FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
+_FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_][A-Za-z0-9_-]*)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
 
 
@@ -107,33 +139,103 @@ def resolve_flags(info: CabalInfo, ov: dict, c_libs: dict) -> dict[str, bool]:
     mapped = any(c_libs.get(lib) for lib in info.pkgconfig + info.extra_libraries)
     if "pkg-config" in vals and mapped:
         for name in vals:
-            if name == "pkg-config":
-                vals[name] = True
-            elif name.startswith("bundled-c-"):
-                vals[name] = False
-    for raw in ov.get("flags", []):
-        m = _FLAG_OVERRIDE_RE.match(raw.strip())
-        if m and m.group(2) in vals:
-            vals[m.group(2)] = m.group(1) != "-"
+            if is_c_lib_flag(name):
+                vals[name] = name == "pkg-config"
+    for name, enabled in parse_flag_overrides(ov.get("flags", [])):
+        if name in vals:
+            vals[name] = enabled
     return vals
 
 
-def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[str]:
-    """`-f` arguments: the override list verbatim, else every manual flag and any flag moved off its default."""
-    if "flags" in ov:
-        return list(ov["flags"])
-    out: list[str] = []
-    for f in info.flags:
-        if f.manual or vals[f.name] != f.default:
-            out.append(f"-f {f.name}" if vals[f.name] else f"-f-{f.name}")
+def parse_flag_overrides(raw_args: list) -> list[tuple[str, bool]]:
+    """Parse `-f`/`--flags=` override strings (single or space-grouped) into (name, enabled) pairs."""
+    out: list[tuple[str, bool]] = []
+    for raw in raw_args:
+        if not isinstance(raw, str):
+            raise ValueError(f"invalid cabal flag argument {raw!r}: expected a string")
+        m = _FLAG_OPTION_RE.match(raw.strip())
+        if not m:
+            raise ValueError(
+                f"invalid cabal flag argument {raw!r}: expected -f FLAGS or --flags=FLAGS"
+            )
+        body = m.group(1).strip()
+        if len(body) >= 2 and body[0] == body[-1] and body[0] in "\"'":
+            body = body[1:-1]
+        tokens = body.split()
+        if not tokens:
+            raise ValueError(f"invalid cabal flag argument {raw!r}: no flag names given")
+        for tok in tokens:
+            tm = _FLAG_TOKEN_RE.fullmatch(tok)
+            if not tm:
+                raise ValueError(
+                    f"invalid cabal flag token {tok!r} in {raw!r}: expected NAME with an optional + or - prefix"
+                )
+            out.append((tm.group(2).lower(), tm.group(1) != "-"))
     return out
 
 
+def flag_args(info: CabalInfo, ov: dict, vals: dict[str, bool]) -> list[tuple[str, bool]]:
+    """Effective assignments, sorted by name: every declared flag (automatic and manual) pinned to
+    its resolved value, plus overrides naming flags the cabal file does not declare."""
+    overrides = dict(parse_flag_overrides(ov.get("flags", [])))
+    known = {f.name for f in info.flags}
+    out = {f.name: vals[f.name] for f in info.flags}
+    out.update((n, on) for n, on in overrides.items() if n not in known)
+    return sorted(out.items())
+
+
+# Cabal grammar: components of alphanumerics, each with at least one letter, joined by single hyphens.
+_PKG_NAME_RE = re.compile(r"[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)*")
+_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+
+
+def validate_identifiers(name: str, version: str) -> None:
+    """Reject package names and versions outside the Cabal grammar; they end up in shell commands."""
+    if not _PKG_NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"invalid cabal package name {name!r}: expected hyphen-separated alphanumeric words, each with a letter"
+        )
+    if not _VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid package version {version!r}: expected digits and dots")
+
+
+def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
+    """Render assignments as canonical `-f NAME` / `-f-NAME`, shell-quoted."""
+    return [f"-f {shlex.quote(n)}" if on else f"-f-{shlex.quote(n)}" for n, on in assignments]
+
+
+def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
+    """True if an active component may still use a path under vendored dir `d`.
+
+    Over-keeping is safe: only a reference whose condition is false on every platform with the
+    resolved flags is ignored; unevaluable conditions and globs count as references.
+    """
+    for path, cond in info.source_refs:
+        p = path.strip("\"'")
+        while p.startswith("./"):
+            p = p[2:]
+        if not p or not fnmatch.fnmatchcase(d, p.split("/", 1)[0]):
+            continue
+        if cond is not None:
+            try:
+                if condition_oses(cond, flags) == frozenset():
+                    continue
+            except CondError:
+                pass
+        return True
+    return False
+
+
 def vendored_system_libs(
-    info: CabalInfo, c_libs: dict, vendored: dict[str, list[str]]
-) -> list[tuple[str, str]]:
-    """(conda package, dir) for vendored dirs that bundle a C lib we take from conda instead."""
+    info: CabalInfo,
+    c_libs: dict,
+    vendored: dict[str, list[str]],
+    flags: dict[str, bool],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(rename, kept): (conda package, dir) for vendored dirs that bundle a C lib we take from
+    conda instead; `kept` are those an active component still references, so stay in place."""
     out: list[tuple[str, str]] = []
+    kept: list[tuple[str, str]] = []
     for lib in info.pkgconfig + info.extra_libraries:
         pkg = c_libs.get(lib)
         if not pkg:
@@ -144,9 +246,13 @@ def vendored_system_libs(
                 path.startswith(d + "/") and cond and "bundled" in cond
                 for path, cond in info.c_sources
             )
-            if (named or bundled_src) and (pkg, d) not in out:
+            if not (named or bundled_src) or (pkg, d) in out or (pkg, d) in kept:
+                continue
+            if dir_still_referenced(info, d, flags):
+                kept.append((pkg, d))
+            else:
                 out.append((pkg, d))
-    return out
+    return out, kept
 
 
 def _map_c_libs(info: CabalInfo, c_libs: dict) -> tuple[list[str], list[str]]:
@@ -231,18 +337,32 @@ def render_package(
     dep_versions = dep_versions or {}
     vendored = vendored or {}
     flag_vals = resolve_flags(info, ov, c_libs)
+    # Pruning happened in parse_cabal with the overrides it was given. Rendering with a
+    # different effective value (override, or the C-lib rule) for a flag that pruned a
+    # component would silently lack that component's deps, so refuse instead of re-parsing.
+    for fname, enabled in info.pruned_flags.items():
+        if flag_vals.get(fname, enabled) != enabled:
+            raise ValueError(
+                f"flag {fname}={flag_vals[fname]} differs from the value used when parsing; "
+                "pass the same overrides to parse_cabal"
+            )
     hs_name = info.name
+    validate_identifiers(hs_name, version)
     under = hs_name.replace("-", "_")
     test_file = f"test_{under}.sh"
     test = ov.get("test", {})
 
     pinned = ov.get("dep_versions", {})
-    kept = hs_dependencies(info, ov, boot, flag_vals)
+    patched = bool(ov.get("patches"))  # patches may change the .cabal: keep every conditional dep
+    kept = select_deps(info, ov, boot, flag_vals)
     dropped = [d.name for d in hs_dependencies(info, ov, boot) if d not in kept]
     hs_deps = []
     todo_comments = []
     for d in kept:
-        oses = dep_oses(d, flag_vals)
+        # patched: the same free-flags/free-impl() OS evaluation that selected the dep
+        oses = _oses_any_flags(d) if patched else dep_oses(d, flag_vals)
+        # selectors stay even when patched: emitting OS-specific deps everywhere would be
+        # unsolvable, so patches that change os() conditions need explicit overrides
         selector = ""
         if oses is None:
             todo_comments.append(
@@ -260,22 +380,35 @@ def render_package(
             }
         )
     dropped_comment = (
-        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms with the resolved flags"
+        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms "
+        + ("for any flag values" if patched else "with the resolved flags")
         if dropped
         else ""
     )
-    flags = flag_args(info, ov, flag_vals)
+    flags = shell_flag_args(flag_args(info, ov, flag_vals))
     flags_comment = ov.get("flags_comment", "")
     if flags and "flags" not in ov and not flags_comment:
-        flags_comment = "manual cabal flags pinned explicitly so builds stay portable"
-    vendored_libs = vendored_system_libs(info, c_libs, vendored)
-    auto_pre_build = "\n".join(
-        f"# vendored C {pkg} must not be used; rename so any accidental use fails\nmv {d} {d}.unused"
+        flags_comment = "cabal flags pinned explicitly so the solver cannot change them"
+    # every flag is pinned in build.sh, so all resolved values are fixed
+    fixed_flags = dict(flag_vals)
+    vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
+    if patched:
+        vendored_libs = []  # patches may make the vendored dirs necessary: never rename them
+    # dir names come from the tarball: quote them for the shell, end option parsing with `--`
+    pre_build = [
+        f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
+        f"mv -- {shlex.quote(d)} {shlex.quote(d + '.unused')}"
         for pkg, d in vendored_libs
-    )
+    ]
+    pre_build += [
+        f"# vendored {d.encode('unicode_escape').decode('ascii')}/ kept: a component still references paths under it"
+        for _, d in kept_libs
+    ]
+    auto_pre_build = "\n".join(pre_build)
     vendored_comment = ""
     if vendored:
-        paths = [p for ps in vendored.values() for p in ps]
+        # escape control characters (newlines) so a path cannot end the comment line
+        paths = [p.encode("unicode_escape").decode("ascii") for ps in vendored.values() for p in ps]
         vendored_comment = (
             "TODO: vendored C code, review license_file and the license expression: "
             + ", ".join(paths)
@@ -307,6 +440,7 @@ def render_package(
     ctx = {
         "pkg_name": f"haskell-{hs_name.lower()}",
         "hs_name": hs_name,
+        "cabal_file": f"{hs_name}.cabal",
         "version": version,
         "ghc_version": GHC_VERSION,
         "sha256": PLACEHOLDER_SHA if placeholder_hashes else sha256,
@@ -370,10 +504,21 @@ def render_package(
     }
 
 
+def _parse_for_overrides(cabal_text: str, ov: dict) -> CabalInfo:
+    """Parse with the override flags. Patches may rewrite the .cabal file Setup reads and their
+    content is not known here, so any patch disables component pruning (flags stay pinned)."""
+    return parse_cabal(
+        cabal_text,
+        parse_flag_overrides(ov.get("flags", [])),
+        prune=not ov.get("patches"),
+        c_libs=mapping.load_c_libs(),
+    )
+
+
 def _resolve_dep_versions(info: CabalInfo, ov: dict, hackage: Hackage) -> dict[str, str]:
     out: dict[str, str] = {}
     flags = resolve_flags(info, ov, mapping.load_c_libs())
-    for d in hs_dependencies(info, ov, flags=flags):
+    for d in select_deps(info, ov, None, flags):
         if d.name in ov.get("dep_versions", {}):
             continue
         try:
@@ -388,7 +533,7 @@ def generate_from_hackage(
 ) -> tuple[CabalInfo, dict[str, str]]:
     version = version or hackage.latest_version(name)
     cabal_text = hackage.cabal_text(name, version)
-    info = parse_cabal(cabal_text)
+    info = _parse_for_overrides(cabal_text, ov)
     if not info.name:
         info.name = name
     sha256, vendored = hackage.tarball_sha256_and_vendored(name, version)
@@ -409,7 +554,7 @@ def generate_from_hackage(
 def generate_offline(
     cabal_text: str, version: str | None, ov: dict
 ) -> tuple[CabalInfo, dict[str, str]]:
-    info = parse_cabal(cabal_text)
+    info = _parse_for_overrides(cabal_text, ov)
     version = version or info.version
     files = render_package(
         info, version, PLACEHOLDER_SHA, None, PLACEHOLDER_SHA, ov, placeholder_hashes=True

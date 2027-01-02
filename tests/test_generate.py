@@ -6,7 +6,12 @@ import pytest
 
 from hackage_conda.cabal import parse_cabal
 from hackage_conda.cli import main, parse_spec
-from hackage_conda.generate import render_package, stub_modules
+from hackage_conda.generate import (
+    parse_flag_overrides,
+    render_package,
+    resolve_flags,
+    stub_modules,
+)
 from hackage_conda.overrides import load_overrides
 
 FIX = Path(__file__).parent / "fixtures"
@@ -30,6 +35,51 @@ def _async():
     info = parse_cabal((FIX / "async.cabal").read_text())
     ov = {"dep_versions": {"unordered-containers": "0.2.21.1", "hashable": "1.5.1.0"}}
     return render_package(info, "2.2.6", "c" * 64, 0, "", ov)
+
+
+def test_online_version_lookup_covers_deps_kept_by_patches():
+    from hackage_conda.generate import _parse_for_overrides, _resolve_dep_versions
+
+    text = (
+        "name: n\nversion: 1\n\nflag x\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n  if flag(x)\n    build-depends: extra-dep\n"
+    )
+
+    class Stub:
+        def latest_version(self, name):
+            return "9.9"
+
+    ov = {"patches": ["p.patch"]}
+    info = _parse_for_overrides(text, ov)
+    assert _resolve_dep_versions(info, ov, Stub()) == {"extra-dep": "9.9"}
+    info = _parse_for_overrides(text, {})
+    assert _resolve_dep_versions(info, {}, Stub()) == {}
+
+
+def test_patches_still_drop_deps_impossible_on_every_target():
+    from hackage_conda.generate import select_deps
+
+    text = (
+        "name: n\nversion: 1\n\nflag x\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n"
+        "  if os(freebsd)\n    build-depends: bsd-only\n"
+        "  if flag(x) && os(freebsd)\n    build-depends: bsd-flag\n"
+        "  if flag(x)\n    build-depends: flag-dep\n"
+        "  if os(windows)\n    build-depends: win-dep\n"
+    )
+    ov = {"patches": ["p.patch"]}
+    info = _parse_for_overrides_text(text, ov)
+    names = {d.name for d in select_deps(info, ov, {"base"}, resolve_flags(info, ov, {}))}
+    assert names == {"flag-dep", "win-dep"}
+    files = render_package(info, "1", "a" * 64, 0, "", ov, boot={"base"}, c_libs={})
+    assert "haskell-bsd-only" not in files["recipe.yaml"]
+    assert "haskell-win-dep" in files["recipe.yaml"]
+
+
+def _parse_for_overrides_text(text, ov):
+    from hackage_conda.generate import _parse_for_overrides
+
+    return _parse_for_overrides(text, ov)
 
 
 def _no_comments(text):
@@ -64,8 +114,8 @@ def test_description_leading_separator_and_haddock_stripped():
 def test_unused_sublibrary_is_stripped_in_build_sh():
     sh = _sublib()["build.sh"]
     assert (
-        "# drop sublibrary benchmarks-O2: not used by the main library (needs base, random, tasty)"
-        in sh
+        "# drop sublibrary benchmarks-O2: not needed by the library or executables"
+        " (needs base, random, tasty)" in sh
     )
     assert '$2 == "benchmarks-O2"' in sh
     assert sh.index("cp hackage-revision/sublib.cabal") < sh.index("# drop sublibrary")
@@ -232,7 +282,7 @@ def test_zlib_build_sh_revision_prebuild_and_c_flags():
     assert "cp hackage-revision/zlib.cabal zlib.cabal\n" in sh
     assert (
         "  --package-db=clear --package-db=global \\\n"
-        "  -f-non-blocking-ffi -f pkg-config -f-bundled-c-zlib \\\n"
+        "  -f-bundled-c-zlib -f-non-blocking-ffi -f pkg-config \\\n"
         '  --extra-include-dirs="${PREFIX_ROOT}/include" \\\n'
     ) in sh
     assert "-f-non-blocking-ffi" in sh
@@ -284,6 +334,161 @@ def test_overrides_patches_skip_and_unknown_key(tmp_path):
     bad.write_text("nonsense: 1\n")
     with pytest.raises(ValueError, match="unknown override keys"):
         load_overrides(bad)
+
+
+def test_patches_apply_after_revision_copy():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    ov = {"patches": ["patches/0001-x.patch", "patches/0002-y.patch"]}
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", ov)
+    recipe = files["recipe.yaml"]
+    tarball, revision = recipe.split("  - url: ")[1:]
+    # patches ride on the revision source, which is fetched last, so the revision cannot clobber them
+    assert "patches:" not in tarball
+    assert "patches:\n      - patches/0001-x.patch\n      - patches/0002-y.patch\n" in revision
+    assert "target_directory" not in revision
+    assert "cp hackage-revision" not in files["build.sh"]
+
+
+def test_no_patches_keeps_revision_copy_layout():
+    info = parse_cabal((FIX / "async.cabal").read_text())
+    files = render_package(info, "2.2.6", "c" * 64, 0, "", {})
+    assert "patches:" not in files["recipe.yaml"]
+    assert "target_directory: hackage-revision" in files["recipe.yaml"]
+    assert "cp hackage-revision/async.cabal async.cabal\n" in files["build.sh"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a b", "a;id", "a$(id)", "a'b", "-a", "a.b", "a\nb", "", "foo-", "foo--bar", "a-1", "123"],
+)
+def test_invalid_package_name_rejected(name):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    info.name = name
+    with pytest.raises(ValueError, match="invalid cabal package name"):
+        render_package(info, "1", "d" * 64, 0, "", {})
+
+
+def test_invalid_version_rejected():
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match="invalid package version"):
+        render_package(info, "1; id", "d" * 64, 0, "", {})
+
+
+@pytest.mark.parametrize(
+    ("flag", "token"),
+    [
+        ("-f x;id", "x;id"),
+        ("-f$(id)", r"\$\(id\)"),
+        ("-f 'a b;c'", "b;c"),
+        ("-f", "no flag names"),
+        ("--x", "--x"),
+        ("--flags=a,b", "a,b"),
+        ("-f a +", "'\\+'"),
+    ],
+)
+def test_invalid_flag_override_rejected(flag, token):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match=f"invalid cabal flag.*{token}"):
+        render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
+
+
+@pytest.mark.parametrize("flag", [123, None, ["-f a"]])
+def test_non_string_flag_override_rejected_with_value_error(flag):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    with pytest.raises(ValueError, match="invalid cabal flag argument"):
+        render_package(info, "1", "d" * 64, 0, "", {"flags": [flag]})
+
+
+@pytest.mark.parametrize("name", ["foo", "foo-bar", "a1-b2", "base64-bytestring", "x-2y"])
+def test_valid_package_name_accepted(name):
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    info.name = name
+    render_package(info, "1", "d" * 64, 0, "", {})
+
+
+def _flag_lines(sh):
+    """All emitted configure lines that carry -f flag arguments."""
+    return [ln for ln in sh.splitlines() if ln.startswith("  -f")]
+
+
+def test_valid_flag_forms_render_canonically():
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    ov = {"flags": ["-f-a_b", "-f c-d", "-f+e", "-f -g"]}
+    sh = render_package(info, "1", "d" * 64, 0, "", ov)["build.sh"]
+    assert _flag_lines(sh) == ["  -f-a_b -f c-d -f e -f-g \\"]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["-f 'debug -feature'"],
+        ['-f "debug -feature"'],
+        ['--flags="debug -feature"'],
+        ["--flags=debug -feature"],
+        ["-f debug", "-f-feature"],
+        ["-f +debug -feature"],
+    ],
+)
+def test_grouped_flag_forms_parse_and_render(flags):
+    assert parse_flag_overrides(flags) == [("debug", True), ("feature", False)]
+    info = parse_cabal("name: foo\nversion: 1\nlibrary\n  build-depends: base\n")
+    sh = render_package(info, "1", "d" * 64, 0, "", {"flags": flags})["build.sh"]
+    assert _flag_lines(sh) == ["  -f debug -f-feature \\"]
+
+
+def test_single_flag_forms():
+    assert parse_flag_overrides(["--flags=a", "-fb", "-f-c", "-f +d"]) == [
+        ("a", True),
+        ("b", True),
+        ("c", False),
+        ("d", True),
+    ]
+
+
+def test_mixed_case_group_normalised_and_drives_condition():
+    assert parse_flag_overrides(["-f 'DEBUG -FEATURE'"]) == [("debug", True), ("feature", False)]
+    info = parse_cabal(
+        "name: foo\nversion: 1\nflag debug\n  default: False\n"
+        "library\n  build-depends: base\n  if flag(debug)\n    build-depends: dbgdep\n"
+    )
+    ov = {"flags": ["-f 'DEBUG -FEATURE'"]}
+    assert resolve_flags(info, ov, {}) == {"debug": True}
+    sh = render_package(info, "1", "d" * 64, 0, "", ov)
+    assert _flag_lines(sh["build.sh"]) == ["  -f debug -f-feature \\"]
+    assert "    - haskell-dbgdep" in sh["recipe.yaml"]
+    assert "# conditional dep dbgdep dropped" not in sh["recipe.yaml"]
+
+
+def test_mixed_case_cabal_flag_declaration_lowercased():
+    info = parse_cabal(
+        "name: foo\nversion: 1\nflag Debug\n  default: False\n  manual: True\n"
+        "library\n  build-depends: base\n  if flag(DEBUG)\n    build-depends: dbgdep\n"
+    )
+    assert [f.name for f in info.flags] == ["debug"]
+    assert resolve_flags(info, {"flags": ["-f dEbUg"]}, {}) == {"debug": True}
+    on = render_package(info, "1", "d" * 64, 0, "", {"flags": ["-f dEbUg"]})
+    assert "    - haskell-dbgdep" in on["recipe.yaml"]
+    assert "# conditional dep dbgdep dropped" not in on["recipe.yaml"]
+    off = render_package(info, "1", "d" * 64, 0, "", {})
+    assert "    - haskell-dbgdep" not in off["recipe.yaml"]
+    assert _flag_lines(off["build.sh"]) == ["  -f-debug \\"]
+
+
+@pytest.mark.parametrize("tok", ["+-feature", "-+feature", "--feature", "+", "-", "++a"])
+def test_malformed_flag_token_rejected(tok):
+    with pytest.raises(ValueError, match="invalid cabal flag token"):
+        parse_flag_overrides([f"-f a {tok}"])
+
+
+def test_vendored_dir_names_are_shell_quoted():
+    info = parse_cabal(
+        "name: foo\nversion: 1\nlibrary\n  build-depends: base\n  extra-libraries: z\n"
+    )
+    vendored = {"zlib dir;$(id)\nx": ["zlib dir;$(id)\nx/a.c"]}
+    files = render_package(info, "1", "d" * 64, 0, "", {}, vendored=vendored)
+    assert "mv -- 'zlib dir;$(id)\nx' 'zlib dir;$(id)\nx.unused'\n" in files["build.sh"]
+    comment = next(ln for ln in files["recipe.yaml"].splitlines() if "vendored C code" in ln)
+    assert "zlib dir;$(id)\\nx" in comment  # newline escaped, comment stays on one line
 
 
 def test_parse_spec():

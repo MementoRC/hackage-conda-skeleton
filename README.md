@@ -60,15 +60,20 @@ Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 
 - C dependency mapping (conda package names, pkgconf vs extra-lib).
 - Cabal flags: resolved from cabal defaults, then pkg-config on / `bundled-c-*`
-  off when a C lib is mapped, then `flags:`. Every manual flag is pinned with
-  `-f` in build.sh (a `flags:` override replaces the generated list).
+  off when a C lib is mapped, then `flags:`. Every declared flag (automatic
+  and manual) is pinned with `-f` in build.sh to its resolved value (override
+  over default); a `flags:` override replaces the generated list. Automatic
+  flags with a definite value are pruned like manual ones; packages with
+  override patches are not pruned.
 - Bundled code and its licenses (`license_file`, e.g. hashable's xxHash;
   flagged by a TODO in `about`), and vendored copies of a mapped C lib, which
   are renamed in build.sh (zlib's `cbits`).
 - Conditional dependencies: evaluated against the resolved flags; false
   everywhere = dropped, partial = conda selector, unparseable = TODO in host.
   Patches (the generator
-  lists patch paths but does not create patch files).
+  lists patch paths but does not create patch files). `patches:` are attached to
+  the revised `.cabal` source, so they must target that file; the generator
+  does not patch other package source files.
 - `testing/Main.hs`: the default is a stub that imports every unconditional
   exposed module (skipping `Internal` ones; none are imported if no module
   qualifies) and prints `<name>: import ok`. Replace it with a real exercise of
@@ -122,9 +127,11 @@ PRs to `main` must come from `development` in this repository (not a fork).
 ## Releases
 
 Versions follow `project.version` in `pyproject.toml`; bump it in the
-`development` -> `main` PR. Release by pushing tag `vX.Y.Z` on `main`, or by
-running the Release workflow from the Actions tab with that tag. Release notes
-are generated from merged PR titles.
+`development` -> `main` PR. Release by pushing tag `vX.Y.Z` on `main`; the
+Release workflow is triggered only by that tag push (no manual dispatch), and a
+tag ruleset restricts who may push `v*` tags. The workflow checks the tag
+against `pyproject.toml` and `__version__`, and that the commit is on `main`.
+Release notes are generated from merged PR titles.
 
 ## License
 

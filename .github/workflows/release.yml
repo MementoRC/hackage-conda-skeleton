@@ -2,29 +2,19 @@ name: Release
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to create on main HEAD (e.g. v0.1.0)"
-        required: true
-        type: string
 permissions:
   contents: read
 concurrency:
-  # Serialize runs for the same tag (dispatch vs tag push); never cancel a release midway.
-  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  # Serialize reruns for the same tag; never cancel a release midway.
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   release:
-    # Dispatch only from main, so a modified workflow on another ref never gets write access.
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # create the release (and the tag on dispatch)
+      contents: write  # create the release
     env:
-      # Tag push: the pushed tag. Dispatch: the input, created on main below.
-      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
-      EVENT: ${{ github.event_name }}
+      TAG: ${{ github.ref_name }}
     steps:
       - name: Validate tag format
         run: |
@@ -38,17 +28,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          # Dispatch releases main HEAD; tag pushes check out the tag itself.
-          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
-
-      - name: Resume existing tag on dispatch
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          # A rerun after main advanced must release the commit the tag already points at.
-          git fetch --tags --force origin
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git checkout --detach "refs/tags/$TAG^{commit}"
-          fi
 
       - name: Check tag matches package version
         run: |
@@ -67,19 +46,6 @@ jobs:
             exit 1
           fi
 
-      - name: Check existing tag points at this commit
-        run: |
-          git fetch --tags --force origin
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
-              echo "Tag $TAG exists at a different commit than the checked-out one"
-              exit 1
-            fi
-          elif [ "$EVENT" != "workflow_dispatch" ]; then
-            echo "Tag $TAG not found"
-            exit 1
-          fi
-
       - name: Build sdist and wheel
         run: |
           python3 -m pip install 'build==1.2.2.post1'
@@ -89,16 +55,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Resumable: a rerun reuses an existing draft; a published release is never touched.
+          # The tag must still resolve to the commit built here (it could have been moved).
+          verify_tag() {
+            remote=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            if [ "$remote" != "$GITHUB_SHA" ]; then
+              echo "Tag $TAG now points at $remote, not the built commit $GITHUB_SHA"
+              exit 1
+            fi
+          }
+          verify_tag
+          # A published release is never touched. A leftover draft may hold artifacts from an
+          # older build, so drop it (the tag is kept) and recreate it from this build.
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
               echo "Release $TAG is already published; refusing to modify it"
               exit 1
             fi
-            gh release upload "$TAG" dist/* --clobber
-          else
-            # Draft first so a failed upload never leaves a public, incomplete release.
-            # Dispatch: gh creates the tag at main HEAD. Push: tag already exists.
-            gh release create "$TAG" dist/* --draft --target "$(git rev-parse HEAD)" --generate-notes --title "$TAG"
+            gh release delete "$TAG" --yes
           fi
+          # Draft first so a failed upload never leaves a public, incomplete release.
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --title "$TAG"
+          verify_tag
           gh release edit "$TAG" --draft=false
