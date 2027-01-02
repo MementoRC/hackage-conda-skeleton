@@ -197,6 +197,7 @@ class _RangeParser:
         }[op]
 
 
+_SPLIT_OPS = re.compile(r"\^>=|>=|<=|==|&&|\|\||<|>")
 _VERSION_SET_RE = re.compile(r"(==|\^>=)[ \t]*\{([^{}]*)\}")
 _PLAIN_VERSION = re.compile(rf"{_NUM}(?:\.{_NUM})*")
 
@@ -220,7 +221,8 @@ def version_in_range(constraint: str, have: tuple[int, ...], allow_sets: bool = 
     """
     text = constraint.strip(_WS)
     if allow_sets:
-        text = _expand_version_sets(text)
+        # build-depends ranges tokenise operators one by one (`>=4.9&&<5` is valid there)
+        text = _SPLIT_OPS.sub(r" \g<0> ", _expand_version_sets(text)).strip(_WS)
     return _RangeParser(text, have).parse() if text else True
 
 

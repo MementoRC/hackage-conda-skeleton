@@ -110,13 +110,18 @@ def select_deps(
     return [d for d in hs_dependencies(info, ov, boot) if _possible_anywhere(d)]
 
 
-def _possible_anywhere(dep: Dep) -> bool:
+def _oses_any_flags(dep: Dep) -> frozenset[str] | None:
+    """OSes a dep can apply to with flags and impl() free; None when unevaluable."""
     if dep.condition is None:
-        return True
+        return frozenset(OSES)
     try:
-        return condition_oses_any_flags(dep.condition) != frozenset()
+        return condition_oses_any_flags(dep.condition)
     except CondError:
-        return True
+        return None
+
+
+def _possible_anywhere(dep: Dep) -> bool:
+    return _oses_any_flags(dep) != frozenset()
 
 
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
@@ -354,9 +359,8 @@ def render_package(
     hs_deps = []
     todo_comments = []
     for d in kept:
-        oses = dep_oses(d, flag_vals)
-        if patched and oses == frozenset():
-            oses = frozenset(OSES)
+        # patched: the same free-flags/free-impl() OS evaluation that selected the dep
+        oses = _oses_any_flags(d) if patched else dep_oses(d, flag_vals)
         # selectors stay even when patched: emitting OS-specific deps everywhere would be
         # unsolvable, so patches that change os() conditions need explicit overrides
         selector = ""

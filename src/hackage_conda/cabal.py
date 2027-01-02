@@ -390,26 +390,77 @@ def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
     return None
 
 
-def _boot_violations(
-    library: list,
-    sublibs: dict[str, list],
-    others: dict[str, list],
-    self_name: str,
-    vals: dict[str, bool],
-) -> set[tuple[str, str, str]]:
-    """Boot-library bounds the package cannot meet under flag values `vals`.
+@dataclass
+class _Parts:
+    """Expanded components plus what the flag settlement needs, shared by the boot trials and
+    by the final parse so both see the same retained components and flag values."""
+
+    library: list
+    sublibs: dict[str, list]
+    others: dict[str, list]
+    name: str
+    unsafe: set[str]
+    rule_active: bool
+    c_libs: dict
+    overridden: frozenset[str]
+    prune: bool = True
+
+
+@dataclass
+class _Settled:
+    vals: dict[str, bool]  # effective flag values, system-C-lib rule applied
+    live_subs: dict[str, list]
+    live_others: dict[str, list]
+    used: set[str]  # retained sublibraries
+    pruned: set[str]  # flags a pruning decision relied on
+
+
+def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
+    """Retained components and effective flag values for `base` (defaults, overrides applied).
+
+    Pruning sees only definite values: flags the system-C-lib rule may flip are unknown unless
+    overridden. The retained components then decide whether a mapped C library is present, which
+    decides those flags' effective values (as `generate.resolve_flags` does at render time).
+    """
+    definite = {
+        n: v
+        for n, v in base.items()
+        if not (parts.rule_active and is_c_lib_flag(n) and n not in parts.overridden)
+    }
+    pruned: set[str] = set()
+
+    def keep(entries: list) -> bool:
+        flags = _prune_flags(entries, definite) if parts.prune else None
+        if flags is not None:
+            pruned.update(flags)
+        return flags is None
+
+    live_subs = {n: e for n, e in parts.sublibs.items() if keep(e)}
+    live_others = {k: e for k, e in parts.others.items() if keep(e)}
+    roots = parts.library + [x for e in live_others.values() for x in e]
+    used = _used_sublibs(roots, live_subs, parts.name) | parts.unsafe  # never strip an unsafe name
+    vals = dict(base)
+    retained = [parts.library, *live_others.values(), *(live_subs.get(n, []) for n in used)]
+    if parts.rule_active and _any_mapped_c_lib(retained, parts.c_libs):
+        vals.update(
+            (n, n == "pkg-config") for n in vals if is_c_lib_flag(n) and n not in parts.overridden
+        )
+    return _Settled(vals, live_subs, live_others, used, pruned)
+
+
+def _boot_violations(parts: _Parts, base: dict[str, bool]) -> set[tuple[str, str, str]]:
+    """Boot-library bounds the package cannot meet under flag values `base`.
 
     Entries are (component name, dependency, condition). Only a build-depends on a boot library
     whose range excludes the boot version, active on every OS, in the main library or a used
     component counts. Unknown packages and unevaluable conditions never count.
     """
-    live_subs = {n: e for n, e in sublibs.items() if _prune_flags(e, vals) is None}
-    live_others = {k: e for k, e in others.items() if _prune_flags(e, vals) is None}
-    roots = library + [x for e in live_others.values() for x in e]
-    used = _used_sublibs(roots, live_subs, self_name)
+    s = _settle(parts, base)
+    vals, live_subs, live_others, used = s.vals, s.live_subs, s.live_others, s.used
+    library = parts.library
     comps = [("library", library)]
     comps += [(k, e) for k, e in sorted(live_others.items())]
-    comps += [(f"sublibrary {n}", live_subs[n]) for n in sorted(used)]
+    comps += [(f"sublibrary {n}", live_subs.get(n, [])) for n in sorted(used)]
     out: set[tuple[str, str, str]] = set()
     for label, entries in comps:
         for key, value, conds in entries:
@@ -432,43 +483,39 @@ def _boot_violations(
     return out
 
 
-def _flip_boot_impossible_flags(
-    info: CabalInfo,
-    overrides: dict[str, bool],
-    rule_active: bool,
-    library: list,
-    sublibs: dict[str, list],
-    others: dict[str, list],
-    c_lib_mapped: bool,
-) -> None:
+def _base_vals(info: CabalInfo, overrides: dict[str, bool]) -> dict[str, bool]:
+    """Flag defaults with overrides on top (override > default)."""
+    vals = {f.name: f.default for f in info.flags}
+    vals.update((n, on) for n, on in overrides.items() if n in vals)
+    return vals
+
+
+def _flip_boot_impossible_flags(info: CabalInfo, overrides: dict[str, bool], parts: _Parts) -> None:
     """Flip automatic flags whose default cannot build against the GHC boot libraries.
 
     Cabal's solver would flip them, but build.sh pins every flag. Flags are judged one at a
     time in name order, the others at their effective value (override > system-C-lib rule >
-    default). A flag is flipped only if its current value introduces a boot-bound violation and
-    the other value introduces none. Never raises: if both values violate, the default stays
-    (the build then fails at solve) and a warning names the flag. Manual, overridden and C-lib
-    flags are left alone.
+    default, the rule judged on the retained components). A flag is flipped only if its current
+    value has a boot-bound violation and the other value leaves none at all. Never raises:
+    otherwise the default stays (the build then fails at solve) and a warning names the flag.
+    Manual, overridden and C-lib flags are left alone.
     """
-    vals = {f.name: f.default for f in info.flags}
-    if rule_active and c_lib_mapped:
-        vals.update((n, n == "pkg-config") for n in vals if is_c_lib_flag(n))
-    vals.update((n, on) for n, on in overrides.items() if n in vals)
+    vals = _base_vals(info, overrides)
     for f in sorted(info.flags, key=lambda x: x.name):
         if f.manual or f.name in overrides or is_c_lib_flag(f.name):
             continue
-        as_is = _boot_violations(library, sublibs, others, info.name, vals)
-        flipped = _boot_violations(
-            library, sublibs, others, info.name, {**vals, f.name: not vals[f.name]}
-        )
-        if not as_is - flipped:
-            continue  # the current value introduces no violation
-        if flipped - as_is:
+        as_is = _boot_violations(parts, vals)
+        if not as_is:
+            continue  # the current value has no violation
+        flipped = _boot_violations(parts, {**vals, f.name: not vals[f.name]})
+        if flipped == as_is:
+            continue  # the flag is not involved in the violations
+        if flipped:
             ghc = ".".join(map(str, GHC_VERSION))
             warnings.warn(
-                f"automatic flag {f.name}: neither value builds against the GHC {ghc} boot "
-                f"libraries; keeping the default, choose one with a flags override if the "
-                f"solve fails (-f {f.name} or -f -{f.name})",
+                f"automatic flag {f.name}: flipping it does not make the package build "
+                f"against the GHC {ghc} boot libraries; keeping the default, choose values "
+                f"with a flags override if the solve fails (-f {f.name} or -f -{f.name})",
                 stacklevel=2,
             )
             continue
@@ -503,7 +550,7 @@ def normalise_repo(url: str) -> str:
 
 
 def _unquote(word: str) -> str:
-    if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'":
+    if len(word) >= 2 and word[0] == word[-1] == '"':  # apostrophes are literal characters
         return word[1:-1]
     return word
 
@@ -620,58 +667,44 @@ def parse_cabal(
         info.source_refs.append((f"{data_dir}/{p}" if data_dir else p, None))
     info.source_refs.extend((p, None) for p in info.license_files)
 
-    overridden = {n.lower() for n, _ in flag_overrides}
-    rule_active = any(f.name == "pkg-config" for f in info.flags)
+    overrides = {n.lower(): on for n, on in flag_overrides}
+    expanded_others: dict[str, list] = {}
+    for label, e in zip(other_names + foreign_names, executables + foreign, strict=True):
+        key = label
+        while key in expanded_others:
+            key += "'"
+        expanded_others[key] = _expand(e, commons)
+    comps = _Parts(
+        library=_expand(library, commons),
+        sublibs={n: _expand(e, commons) for n, e in sublibs.items()},
+        others=expanded_others,
+        name=info.name,
+        unsafe=unsafe,
+        rule_active=any(f.name == "pkg-config" for f in info.flags),
+        c_libs=c_libs or {},
+        overridden=frozenset(overrides),
+        prune=prune,
+    )
     if prune:  # patches may rewrite bounds, so their presence (prune=False) skips the check
-        expanded_lib = _expand(library, commons)
-        expanded_subs = {n: _expand(e, commons) for n, e in sublibs.items()}
-        expanded_others: dict[str, list] = {}
-        for label, e in zip(other_names + foreign_names, executables + foreign, strict=True):
-            key = label
-            while key in expanded_others:
-                key += "'"
-            expanded_others[key] = _expand(e, commons)
-        _flip_boot_impossible_flags(
-            info,
-            {n.lower(): on for n, on in flag_overrides},
-            rule_active,
-            expanded_lib,
-            expanded_subs,
-            expanded_others,
-            _any_mapped_c_lib(
-                [expanded_lib, *expanded_subs.values(), *expanded_others.values()], c_libs or {}
-            ),
-        )
-    # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
-    # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.
-    manual_vals = {
-        f.name: f.default
-        for f in info.flags
-        if not (rule_active and is_c_lib_flag(f.name) and f.name not in overridden)
-    }
-    manual_vals.update((n.lower(), on) for n, on in flag_overrides if n.lower() in manual_vals)
+        _flip_boot_impossible_flags(info, overrides, comps)
+    # The same settlement the boot trials used: every flag is pinned in build.sh, so pruning
+    # sees definite values (override, else default), flags the system-C-lib rule may flip being
+    # unknown without an override; the rule is then judged on the retained components.
+    settled = _settle(comps, _base_vals(info, overrides))
+    # render_package checks these against its overrides (see there)
+    info.pruned_flags.update({n: settled.vals[n] for n in settled.pruned})
 
-    def live(raw: list) -> list:
-        """Expanded entries of a component, or nothing when it is non-buildable."""
-        expanded = _expand(raw, commons)
-        used = _prune_flags(expanded, manual_vals) if prune else None
-        if used is None:
-            return expanded
-        # render_package checks these against its overrides (see there)
-        info.pruned_flags.update({n: manual_vals[n] for n in used})
-        return []
-
-    entries = _expand(library, commons)
-    sub_entries = {n: live(e) for n, e in sublibs.items()}
+    entries = comps.library
+    sub_entries = {n: settled.live_subs.get(n, []) for n in sublibs}
     # Reachability roots: the main library plus every executable and foreign library. build.sh
     # runs a plain `Setup configure`/`build` with no --disable-executables, so Cabal configures
     # and builds those components and demands the sublibraries they use; stripping one would
     # break the build. Tests and benchmarks are not enabled by default, so they are not roots
     # (which is what strips e.g. a benchmarks-only sublibrary). Only the main library's own deps
     # and the retained sublibraries' deps become recipe deps (see used_entries below).
-    extra_roots = [x for e in executables + foreign for x in live(e)]
+    extra_roots = [x for e in settled.live_others.values() for x in e]
     roots = entries + extra_roots
-    used = _used_sublibs(roots, sub_entries, info.name) | unsafe  # never strip an unsafe name
+    used = settled.used
     for n, e in sub_entries.items():
         info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))
     # deps of used sublibraries are recipe deps; unused ones are stripped at build time
