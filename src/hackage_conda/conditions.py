@@ -16,6 +16,12 @@ import itertools
 import re
 
 GHC_VERSION = (9, 10, 3)
+# GHC 9.10.3 release notes, included libraries; unlisted packages are never judged unsatisfiable.
+BOOT_VERSIONS = {
+    "base": (4, 20, 2, 0),
+    "ghc-prim": (0, 12, 0),
+    "template-haskell": (2, 22, 0, 0),
+}
 OSES = ("linux", "osx", "windows")
 ARCHES = ("x86_64", "aarch64")
 
@@ -106,8 +112,9 @@ def _upper_bound(want: tuple[int, ...]) -> tuple[int, ...]:
 class _RangeParser:
     """Cabal version-range grammar, evaluated against GHC_VERSION."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, have: tuple[int, ...] = GHC_VERSION):
         self.text = text
+        self.have = have
         self.toks: list[str] = []
         pos = 0
         depth = 0
@@ -169,7 +176,7 @@ class _RangeParser:
         raise CondError(f"unsupported impl constraint: {self.text!r}")
 
     def _test(self, op: str, ver: str) -> bool:
-        have = GHC_VERSION
+        have = self.have
         if not ver[0].isdigit():
             raise CondError(f"unsupported impl constraint: {self.text!r}")
         if ver.endswith("*"):
@@ -180,6 +187,9 @@ class _RangeParser:
         want = _version(ver.split("-", 1)[0])
         if op == "^>=":
             return want <= have < _upper_bound(want)
+        width = max(len(have), len(want))  # 4.20 == 4.20.0.0 in Cabal
+        have = (*have, *([0] * (width - len(have))))
+        want = (*want, *([0] * (width - len(want))))
         return {
             ">=": have >= want,
             "<=": have <= want,
@@ -187,6 +197,12 @@ class _RangeParser:
             "<": have < want,
             ">": have > want,
         }[op]
+
+
+def version_in_range(constraint: str, have: tuple[int, ...]) -> bool:
+    """Whether version `have` satisfies a Cabal version range (empty means any)."""
+    text = constraint.strip(_WS)
+    return _RangeParser(text, have).parse() if text else True
 
 
 def _impl(arg: str) -> bool:

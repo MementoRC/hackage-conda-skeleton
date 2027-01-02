@@ -12,7 +12,15 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from .conditions import OSES, CondError, _tokens, condition_oses
+from .conditions import (
+    BOOT_VERSIONS,
+    GHC_VERSION,
+    OSES,
+    CondError,
+    _tokens,
+    condition_oses,
+    version_in_range,
+)
 
 _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 _IF_RE = re.compile(r"^if\b\s*(.*)$", re.IGNORECASE)
@@ -376,6 +384,94 @@ def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
     return None
 
 
+def _boot_violations(
+    library: list,
+    sublibs: dict[str, list],
+    others: list[list],
+    self_name: str,
+    vals: dict[str, bool],
+) -> set[tuple[str, str, str]]:
+    """Ways the package cannot be built against the GHC boot libraries under flag values `vals`.
+
+    Entries are (component, dependency or "unbuildable", condition). Only a build-depends on a
+    boot library whose range excludes the boot version, active on every OS, counts; so does a
+    non-buildable main library. Unknown packages and unevaluable conditions never count.
+    """
+    if _prune_flags(library, vals) is not None:
+        return {("library", "unbuildable", "")}
+    live_subs = {n: e for n, e in sublibs.items() if _prune_flags(e, vals) is None}
+    live_others = [e for e in others if _prune_flags(e, vals) is None]
+    roots = library + [x for e in live_others for x in e]
+    used = _used_sublibs(roots, live_subs, self_name)
+    comps = [("library", library)]
+    comps += [(f"component {i}", e) for i, e in enumerate(live_others)]
+    comps += [(f"sublibrary {n}", live_subs[n]) for n in sorted(used)]
+    out: set[tuple[str, str, str]] = set()
+    for label, entries in comps:
+        for key, value, conds in entries:
+            if key != "build-depends":
+                continue
+            for item in _split_commas(value):
+                m = _DEP_RE.match(item)
+                if not m or m.group(2) is not None or m.group(1).lower() not in BOOT_VERSIONS:
+                    continue
+                if not _active_everywhere(conds, vals):
+                    continue
+                try:
+                    ok = version_in_range(m.group(3), BOOT_VERSIONS[m.group(1).lower()])
+                except CondError:
+                    continue
+                if not ok:
+                    out.add((label, item, _cond(conds) or ""))
+    return out
+
+
+def _flip_boot_impossible_flags(
+    info: CabalInfo,
+    overrides: dict[str, bool],
+    rule_active: bool,
+    library: list,
+    sublibs: dict[str, list],
+    others: list[list],
+) -> None:
+    """Flip automatic flags whose default cannot build against the GHC boot libraries.
+
+    Cabal's solver would flip them, but build.sh pins every flag. Flags are judged one at a
+    time in name order, the others at their current value. Manual flags, overridden flags and
+    flags the system-C-lib rule decides are left alone. A flag whose two values both break the
+    build differently raises, so the user overrides it.
+    """
+    vals = {f.name: f.default for f in info.flags}
+    vals.update((n, on) for n, on in overrides.items() if n in vals)
+    for f in sorted(info.flags, key=lambda x: x.name):
+        if f.manual or f.name in overrides or (rule_active and is_c_lib_flag(f.name)):
+            continue
+        as_is = _boot_violations(library, sublibs, others, info.name, vals)
+        flipped = _boot_violations(
+            library, sublibs, others, info.name, {**vals, f.name: not vals[f.name]}
+        )
+        only_now = as_is - flipped
+        if not only_now:
+            continue  # the current value is no worse than the other
+        if flipped - as_is:
+            ghc = ".".join(map(str, GHC_VERSION))
+            raise ValueError(
+                f"automatic flag {f.name}: neither value builds against the GHC {ghc} boot "
+                f"libraries; choose one with a flags override (-f {f.name} or -f -{f.name})"
+            )
+        f.default = vals[f.name] = not vals[f.name]
+
+
+def _active_everywhere(conds: tuple[str, ...], vals: dict[str, bool]) -> bool:
+    cond = _cond(conds)
+    if cond is None:
+        return True
+    try:
+        return condition_oses(cond, vals) == frozenset(OSES)
+    except CondError:
+        return False
+
+
 def _unique(items: list[str]) -> list[str]:
     seen: list[str] = []
     for i in items:
@@ -482,10 +578,19 @@ def parse_cabal(
         info.source_refs.append((f"{data_dir}/{p}" if data_dir else p, None))
     info.source_refs.extend((p, None) for p in info.license_files)
 
-    # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
-    # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.
     overridden = {n.lower() for n, _ in flag_overrides}
     rule_active = any(f.name == "pkg-config" for f in info.flags)
+    if prune:  # patches may rewrite bounds, so their presence (prune=False) skips the check
+        _flip_boot_impossible_flags(
+            info,
+            {n.lower(): on for n, on in flag_overrides},
+            rule_active,
+            _expand(library, commons),
+            {n: _expand(e, commons) for n, e in sublibs.items()},
+            [_expand(e, commons) for e in executables + foreign],
+        )
+    # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
+    # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.
     manual_vals = {
         f.name: f.default
         for f in info.flags

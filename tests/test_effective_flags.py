@@ -125,6 +125,80 @@ def test_c_lib_flippable_flag_pinned_when_not_overridden():
     assert "-f pkg-config" in sh
 
 
+def _boot_cabal(manual: bool = False, body: str = "  if flag(new)\n    build-depends: base >= 5\n"):
+    man = "  manual: True\n" if manual else ""
+    return (
+        f"name: n\nversion: 1\n\nflag new\n  default: True\n{man}\n"
+        "flag other\n  default: True\n\n"
+        f"library\n  build-depends: base\n{body}"
+    )
+
+
+def _boot_sh(text, ov=None, overrides=()):
+    info = parse_cabal(text, overrides)
+    return render_package(info, "1", "s", None, "r", ov or {}, boot={"base"}, c_libs={})["build.sh"]
+
+
+def test_automatic_flag_impossible_on_boot_libs_is_flipped_and_pinned():
+    sh = _boot_sh(_boot_cabal())
+    assert "-f-new" in sh
+    assert "-f other" in sh  # unrelated flag unchanged
+
+
+def test_flipped_flag_prunes_with_flipped_value():
+    body = "  if flag(new)\n    build-depends: base >= 5\n    buildable: False\n"
+    text = _boot_cabal(body=body) + "\nexecutable tool\n  build-depends: base, exe-dep\n"
+    info = parse_cabal(text)
+    assert [(f.name, f.default) for f in info.flags] == [("new", False), ("other", True)]
+
+
+def test_manual_flag_is_never_flipped():
+    assert "-f new" in _boot_sh(_boot_cabal(manual=True))
+
+
+def test_override_wins_over_boot_check():
+    assert "-f new" in _boot_sh(_boot_cabal(), overrides=[("new", True)])
+    assert "-f new" in _boot_sh(_boot_cabal(), ov={"flags": ["-f new"]})
+
+
+def test_both_values_impossible_raises_naming_flag():
+    body = "  if flag(new)\n    build-depends: base >= 5\n  else\n    build-depends: base < 4\n"
+    with pytest.raises(ValueError, match="new"):
+        parse_cabal(_boot_cabal(body=body))
+
+
+def test_unconditional_impossible_bound_is_not_blamed_on_flags():
+    sh = _boot_sh(_boot_cabal(body="  build-depends: base < 4\n"))
+    assert "-f new" in sh
+    assert "-f other" in sh
+
+
+def test_unbuildable_main_library_under_default_flips():
+    info = parse_cabal(_boot_cabal(body="  if flag(new)\n    buildable: False\n"))
+    assert {f.name: f.default for f in info.flags} == {"new": False, "other": True}
+
+
+def test_os_conditional_boot_bound_does_not_flip():
+    body = "  if flag(new) && os(windows)\n    build-depends: base >= 5\n"
+    assert "-f new" in _boot_sh(_boot_cabal(body=body))
+
+
+def test_unknown_package_and_satisfiable_bound_do_not_flip():
+    body = "  if flag(new)\n    build-depends: some-pkg >= 99, template-haskell >= 2.20\n"
+    assert "-f new" in _boot_sh(_boot_cabal(body=body))
+
+
+def test_version_in_range_handles_trailing_zero_versions():
+    from hackage_conda.conditions import version_in_range
+
+    base = (4, 20, 2, 0)
+    assert version_in_range(">=4.5 && <5", base)
+    assert version_in_range("== 4.20.2", base)
+    assert version_in_range("^>= 4.20", base)
+    assert not version_in_range(">= 5", base)
+    assert not version_in_range("< 4.20", base)
+
+
 def test_override_still_prunes_and_contradiction_raises():
     info = parse_cabal(PRUNE, [("pkg-config", False)])
     assert info.pruned_flags == {"pkg-config": False}
