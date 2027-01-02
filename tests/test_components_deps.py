@@ -428,7 +428,7 @@ def test_dir_reference_is_normalised():
     assert dir_still_referenced(_refs("src/../cbits/x.c"), "cbits", {})
     assert dir_still_referenced(_refs("cbits/../other/x.c"), "cbits", {})  # raw components
     assert not dir_still_referenced(_refs("other/x.c"), "cbits", {})
-    assert not dir_still_referenced(_refs("../cbits/x.c"), "cbits", {})
+    assert dir_still_referenced(_refs("../cbits/x.c"), "cbits", {})  # `/` is a separator
 
 
 def test_dir_reference_multi_component_on_boundaries():
@@ -570,7 +570,7 @@ def test_unreferenced_quoted_sublibrary_is_never_stripped():
 def test_dir_reference_keeps_literal_apostrophes():
     assert dir_still_referenced(_refs("zlib'/x.c"), "zlib'", {})
     assert not dir_still_referenced(_refs("zlib/x.c"), "zlib'", {})
-    assert not dir_still_referenced(_refs("zlib'/x.c"), "zlib", {})
+    assert dir_still_referenced(_refs("zlib'/x.c"), "zlib", {})  # `'` is a separator: over-keep
 
 
 @pytest.mark.parametrize(
@@ -706,6 +706,53 @@ def test_option_token_without_dir_boundary_does_not_keep_dir():
 
 def test_raw_components_keep_dir_for_path_fields():
     assert dir_still_referenced(_opt_info("c-sources", "zlib/../x.c"), "zlib", {})
+
+
+def _exe_info(body: str) -> CabalInfo:
+    return parse_cabal(
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        f"executable e\n  build-depends: base\n{body}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("hsc2hs-options", "--cflag=-Izlib/compat"),
+        ("main-is", "zlib/test/minigzip.c"),
+        ("ld-options", "-Wl,-rpath-link,zlib:cbits"),
+        ("x-custom", "see zlib"),
+    ],
+)
+def test_any_field_value_keeps_dir(field, value):
+    assert dir_still_referenced(_exe_info(f"  {field}: {value}\n"), "zlib", {})
+
+
+def test_hs_source_dirs_covers_relative_main_is():
+    info = _exe_info("  hs-source-dirs: zlib\n  main-is: Main.hs\n")
+    assert dir_still_referenced(info, "zlib", {})
+
+
+@pytest.mark.parametrize("value", ["zlibx/inc", "libzlib", "-lzlib", "xzlib/a.h"])
+def test_no_separator_before_or_after_does_not_keep_dir(value):
+    assert not dir_still_referenced(_exe_info(f"  cc-options: {value}\n"), "zlib", {})
+    assert not dir_still_referenced(_exe_info(f"  main-is: {value}\n"), "zlib", {})
+
+
+def test_name_fields_do_not_keep_dir():
+    body = "  pkgconfig-depends: zlib\n  extra-libraries: zlib\n  other-modules: Zlib\n"
+    assert not dir_still_referenced(_exe_info(body), "zlib", {})
+
+
+def test_reference_in_pruned_branch_does_not_keep_dir():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nflag bundled\n  default: False\n"
+        "  manual: False\n\nlibrary\n  build-depends: base\n  if flag(bundled)\n"
+        "    hsc2hs-options: --cflag=-Izlib/compat\n"
+    )
+    info = parse_cabal(text)
+    assert not dir_still_referenced(info, "zlib", {"bundled": False})
+    assert dir_still_referenced(info, "zlib", {"bundled": True})
 
 
 def _tool_info(body: str = "") -> CabalInfo:

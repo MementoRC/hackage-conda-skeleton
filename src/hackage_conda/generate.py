@@ -355,35 +355,52 @@ def _parts_under(parts: list[str], dparts: list[str]) -> bool:
 
 
 def _path_refs_dir(path: str, dparts: list[str]) -> bool:
-    """Path field value under `d`, judged on the normalised and on the raw components."""
-    return _parts_under(_ref_parts(path), dparts) or _parts_under(_raw_ref_parts(path), dparts)
+    """Field value token referencing `d`: as text, or as a path judged on the normalised and on
+    the raw components (wildcard components may match any name)."""
+    return (
+        _text_refs_dir(path, dparts)
+        or _parts_under(_ref_parts(path), dparts)
+        or _parts_under(_raw_ref_parts(path), dparts)
+    )
 
 
-def _option_refs_dir(token: str, dparts: list[str]) -> bool:
-    """Raw option token mentioning `d` followed by `/` or the end of the token, anywhere inside."""
-    t = token.replace("\\", "/").casefold()
-    return re.search(re.escape("/".join(dparts)) + r"(?:/|$)", t) is not None
+_REF_SEPS = "\\s,:;=\"'(/"
+_SEP_END_RE = re.compile(rf"[{_REF_SEPS}]$")
+_FLAG_PREFIX_RE = re.compile(rf"(?:^|[{_REF_SEPS}])(?:-[a-z]+)+$", re.IGNORECASE)
+
+
+def _text_refs_dir(text: str, dparts: list[str]) -> bool:
+    """`d` occurs in the text after start, a separator or a glued option flag (`-Izlib`, but not
+    the library flag `-lzlib`), and before `/`, a separator or the end; case-insensitive."""
+    t = text.replace("\\", "/")
+    pattern = re.escape("/".join(dparts)) + rf"(?=[{_REF_SEPS}]|$)"
+    for m in re.finditer(pattern, t, re.IGNORECASE):
+        before = t[: m.start()]
+        if not before or _SEP_END_RE.search(before):
+            return True
+        flag = _FLAG_PREFIX_RE.search(before)
+        if flag and not flag.group(0).endswith("-l"):
+            return True
+    return False
 
 
 def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
     """True if an active component may still use a path under vendored dir `d`.
 
     Over-keeping is safe: only a reference whose condition is false on every platform with the
-    resolved flags is ignored; unevaluable conditions count as references. Path fields: the
-    reference and `d` are normalised (`./`, `//`, `..` and backslashes) or taken raw, and `d`
-    must be a path prefix on component boundaries. Components are compared literally (no regex
-    or glob interpretation) and case-folded, since osx and non-unix filesystems are
-    case-insensitive. A glob-looking component may match any directory name, so it counts as a
-    reference. Option fields (`-isystemzlib/compat`): any raw token containing `d` followed by
-    `/` or the token end counts.
+    resolved flags is ignored; unevaluable conditions count as references. Every field value of
+    an active block is scanned (source_refs tokens). `d` (case-folded, backslashes as `/`) counts
+    as referenced when it follows start, a separator (whitespace , : ; = " ' ( /) or a glued
+    option flag (`-Izlib`) and precedes `/`, a separator or the end. Separately the token and
+    `d` are normalised (`./`, `//`, `..`) or taken raw and compared as path prefixes on
+    component boundaries, literally and case-folded; a glob-looking component may match any
+    directory name, so it counts as a reference.
     """
     dparts = _ref_parts(d)
     if not dparts:
         return False
-    refs = [(p, c, _path_refs_dir(p, dparts)) for p, c in info.source_refs]
-    refs += [(p, c, _option_refs_dir(p, dparts)) for p, c in info.option_refs]
-    for _path, cond, hit in refs:
-        if not hit:
+    for path, cond in info.source_refs:
+        if not _path_refs_dir(path, dparts):
             continue
         if cond is not None:
             try:

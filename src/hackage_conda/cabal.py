@@ -90,7 +90,8 @@ class CabalInfo:
     extra_libraries: list[str] = field(default_factory=list)
     exposed_modules: list[str] = field(default_factory=list)
     c_sources: list[tuple[str, str | None]] = field(default_factory=list)
-    # (path, condition) for every source/include path of an active component
+    # (token, condition) for every value token of every field of an active component (except
+    # _NON_REF_KEYS), plus package-level data-files and license files
     source_refs: list[tuple[str, str | None]] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
     unconditional_modules: list[str] = field(default_factory=list)
@@ -101,36 +102,41 @@ class CabalInfo:
     pruned: bool = False
     # appended last so positional construction with the earlier fields keeps working
     build_tools: list[Dep] = field(default_factory=list)
-    # raw tokens of cc/cpp/ld/ghc-options style fields; matched by substring, not by path prefix
-    option_refs: list[tuple[str, str | None]] = field(default_factory=list)
 
 
-_OPTION_KEYS = frozenset(
+# Fields of an active block whose values are never scanned for vendored-dir references: free-text
+# package metadata, and fields holding package, library or module names rather than paths (a
+# `pkgconfig-depends: zlib` names the system library and must not keep the vendored copy).
+_NON_REF_KEYS = frozenset(
     {
-        "cc-options",
-        "cpp-options",
-        "cxx-options",
-        "ld-options",
-        "ghc-options",
-        "ghc-prof-options",
-        "ghc-shared-options",
-        "asm-options",
-        "cmm-options",
-    }
-)
-
-_PATH_KEYS = frozenset(
-    {
-        "c-sources",
-        "cxx-sources",
-        "asm-sources",
-        "include-dirs",
-        "install-includes",
-        "includes",
-        "hs-source-dirs",
-        "js-sources",
-        "cmm-sources",
-        "extra-lib-dirs",
+        "description",
+        "synopsis",
+        "author",
+        "maintainer",
+        "homepage",
+        "bug-reports",
+        "copyright",
+        "category",
+        "stability",
+        "tested-with",
+        "package-url",
+        "build-depends",
+        "build-tools",
+        "build-tool-depends",
+        "pkgconfig-depends",
+        "extra-libraries",
+        "extra-ghci-libraries",
+        "extra-bundled-libraries",
+        "frameworks",
+        "mixins",
+        "exposed-modules",
+        "other-modules",
+        "reexported-modules",
+        "autogen-modules",
+        "signatures",
+        "default-extensions",
+        "other-extensions",
+        "default-language",
     }
 )
 
@@ -938,10 +944,8 @@ def parse_cabal(
             libs.extend(x for x in re.split(r"[,\s]+", value) if x)
         elif key == "c-sources":
             info.c_sources.extend((x, _cond(conds)) for x in _paths(value))
-        if key in _PATH_KEYS:
+        if key not in _NON_REF_KEYS:
             info.source_refs.extend((x, _cond(conds)) for x in _paths(value))
-        elif key in _OPTION_KEYS:
-            info.option_refs.extend((x, _cond(conds)) for x in _paths(value))
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:
         if key == "exposed-modules":
