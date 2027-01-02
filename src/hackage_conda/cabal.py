@@ -86,7 +86,6 @@ class CabalInfo:
     homepage: str = ""
     repository: str = ""
     deps: list[Dep] = field(default_factory=list)
-    build_tools: list[Dep] = field(default_factory=list)
     pkgconfig: list[str] = field(default_factory=list)
     extra_libraries: list[str] = field(default_factory=list)
     exposed_modules: list[str] = field(default_factory=list)
@@ -100,6 +99,8 @@ class CabalInfo:
     pruned_flags: dict[str, bool] = field(default_factory=dict)
     # True when parsing dropped components or left sublibraries unused (so deps are missing)
     pruned: bool = False
+    # appended last so positional construction with the earlier fields keeps working
+    build_tools: list[Dep] = field(default_factory=list)
 
 
 _PATH_KEYS = frozenset(
@@ -729,9 +730,12 @@ def parse_cabal(
         elif kind == "library" and len(words) == 1:
             library = _entries(body)
         elif kind == "library" and len(words) == 2:
-            sublibs[words[1]] = _entries(body)
+            # key by the unquoted name (what `pkg:name` references); the header token decides
+            # safety, so a quoted name (not stripped by the awk match) is never stripped
+            sub_name = _unquote(words[1])
+            sublibs[sub_name] = _entries(body)
             if not _SUBLIB_NAME_RE.match(words[1]):
-                unsafe.add(words[1])
+                unsafe.add(sub_name)
         elif kind == "executable" and len(words) > 1:
             executables.append(_entries(body))
             other_names.append(f"executable {words[1]}")
@@ -772,7 +776,7 @@ def parse_cabal(
     lic = one("license")
     info.license = _LICENSES.get(lic, lic)
     files = fields.get("license-file", []) + fields.get("license-files", [])
-    info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
+    info.license_files = _unique(_paths("\n".join(files)))
     info.homepage = one("homepage")
     # package-level files that may live under a vendored dir (extra-source-files and
     # extra-doc-files are sdist-only, so they do not count)
@@ -829,7 +833,15 @@ def parse_cabal(
     # executables and foreign libraries are built too, so their deps and native metadata count
     info.deps = _parse_deps(roots + used_entries, info.name, bare_local)
     info.build_tools = _parse_tools(roots + used_entries, info.name, exe_names)
-    info.pruned = prune and (bool(info.pruned_flags) or any(not s.used for s in info.sublibraries))
+    # any dropped component (flag-pruned or unconditionally unbuildable, executables and foreign
+    # libraries included) leaves deps missing, whether or not a flag decided it
+    dropped_others = len(settled.live_others) < len(comps.others)
+    info.pruned = prune and (
+        bool(info.pruned_flags)
+        or dropped_others
+        or len(settled.live_subs) < len(sublibs)
+        or any(not s.used for s in info.sublibraries)
+    )
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []

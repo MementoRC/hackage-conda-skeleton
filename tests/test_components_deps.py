@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from hackage_conda.cabal import CabalInfo, parse_cabal
-from hackage_conda.generate import dir_still_referenced, generate_offline, render_package
+from hackage_conda.generate import (
+    build_tool_deps,
+    dir_still_referenced,
+    generate_offline,
+    render_package,
+)
 
 
 def _names(info: CabalInfo) -> set[str]:
@@ -29,6 +34,8 @@ def test_bare_name_is_internal_sublib_before_3_4():
 def test_bare_name_without_cabal_version_keeps_legacy_rule():
     info = parse_cabal(_shadow("").replace("cabal-version: \n", ""))
     assert "foo" not in _names(info)
+    assert [(s.name, s.used) for s in info.sublibraries] == [("foo", True)]
+    assert "foo-dep" in _names(info)
 
 
 def test_bare_name_is_external_from_3_4():
@@ -196,7 +203,24 @@ def test_drop_tools_is_an_allowed_override_key():
 
 def test_no_build_tools_no_change():
     _, files = generate_offline("name: n\nversion: 1\n\nlibrary\n  build-depends: base\n", "1", {})
-    assert "TODO: verify build tool" not in files["recipe.yaml"]
+    recipe = files["recipe.yaml"]
+    assert "TODO: verify build tool" not in recipe
+    assert "TODO: map build tool" not in recipe
+    build = recipe.split("  build:\n", 1)[1].split("  host:")[0]
+    reqs = [ln.strip() for ln in build.splitlines() if ln.strip().startswith("- ")]
+    assert reqs[:3] == [
+        "- ${{ compiler('c') }}",
+        "- ${{ stdlib('c') }}",
+        "- ghc ==${{ ghc_version }}",
+    ]
+    assert reqs[3:] == [
+        "- ${{ m2 }}bash",
+        "- ${{ m2 }}coreutils",
+        "- ${{ m2 }}sed",
+        "- ${{ m2 }}grep",
+        "- if: win",
+        "- m2-gawk",
+    ]
 
 
 _SUBS = (
@@ -216,12 +240,12 @@ def test_sublibs_kept_with_patches():
     info, files = generate_offline(_SUBS, "1", {"patches": ["fix.patch"]})
     assert "drop sublibrary" not in files["build.sh"]
     assert "extra-dep" in _names(info)
-    assert all(s.used for s in info.sublibraries)
+    assert [(s.name, s.used) for s in info.sublibraries] == [("extra", True)]
 
 
 def test_parse_without_prune_marks_sublibs_used():
     info = parse_cabal(_SUBS, prune=False)
-    assert all(s.used for s in info.sublibraries)
+    assert [(s.name, s.used) for s in info.sublibraries] == [("extra", True)]
     assert "extra-dep" in _names(info)
 
 
@@ -266,3 +290,139 @@ def test_dir_reference_multi_component_on_boundaries():
 def test_dir_reference_with_dot_prefix_and_unreferenced():
     assert dir_still_referenced(_refs("./cbits/x.c"), "cbits", {})
     assert not dir_still_referenced(_refs("other/x.c"), "cbits", {})
+
+
+# --- B1: settlement drops count as pruning -------------------------------------------------
+
+
+def test_unconditional_unbuildable_executable_marks_pruned():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "executable gone\n  buildable: False\n  build-depends: base, exe-dep\n"
+    )
+    info = parse_cabal(text)
+    assert info.pruned
+    assert "exe-dep" not in _names(info)
+    with pytest.raises(ValueError, match="prune"):
+        render_package(
+            info, "1", "s", None, "r", {"patches": ["p.patch"]}, boot={"base"}, c_libs={}
+        )
+    assert not parse_cabal(text, prune=False).pruned
+
+
+def test_unconditional_unbuildable_foreign_library_marks_pruned():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "foreign-library gone\n  buildable: False\n  type: native-shared\n"
+    )
+    assert parse_cabal(text).pruned
+
+
+def test_buildable_executable_is_not_pruned():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "executable ok\n  build-depends: base\n"
+    )
+    assert not parse_cabal(text).pruned
+
+
+# --- B2: tool map runs before the boot filter ----------------------------------------------
+
+
+def test_legacy_cabal_tool_maps_to_conda_cabal():
+    text = (
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: cabal\n"
+    )
+    build = generate_offline(text, "1", {})[1]["recipe.yaml"].split("  host:")[0]
+    assert "    - cabal\n" in build
+    assert "haskell-cabal" not in build
+
+
+def test_unmapped_boot_named_tool_is_still_skipped():
+    info = parse_cabal(
+        "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-tools: containers\n"
+    )
+    assert build_tool_deps(info, {}, {"containers"}, {}, {}) == ([], [])
+
+
+# --- B3: dep_versions pins tools like libraries --------------------------------------------
+
+
+def test_dep_versions_pin_build_tool():
+    ov = {"dep_versions": {"alex": "3.5.1.0"}}
+    recipe = generate_offline(_TOOLS, "1", ov)[1]["recipe.yaml"]
+    build = recipe.split("  host:")[0]
+    assert 'tool_alex_version: "3.5.1.0"' in recipe
+    assert "    - alex ==${{ tool_alex_version }}\n" in build
+    assert "    - happy\n" in build  # no override: bare by design
+
+
+# --- B4: PATH tools and invalid conda names ------------------------------------------------
+
+
+_PATH_TOOLS = (
+    "cabal-version: >=1.10\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+    "  build-tools: pkg-config, sed, make, perl, gcc, g++, cc, c++, ghc, weird+tool, Mixed\n"
+)
+
+
+def test_path_tools_map_to_system_packages():
+    build = generate_offline(_PATH_TOOLS, "1", {})[1]["recipe.yaml"].split("  host:")[0]
+    for tool in ("pkg-config", "sed", "make", "perl"):
+        assert f"    - {tool}\n" in build
+    for absent in ("haskell-sed", "haskell-make", "gcc", "g++", "c++", "haskell-cc", "haskell-ghc"):
+        assert absent not in build
+    assert "    - haskell-mixed\n" in build
+
+
+def test_invalid_conda_name_gets_only_a_todo():
+    build = generate_offline(_PATH_TOOLS, "1", {})[1]["recipe.yaml"].split("  host:")[0]
+    assert "# TODO: map build tool weird+tool" in build
+    assert "weird+tool\n" not in build.replace("# TODO: map build tool weird+tool", "")
+    assert "haskell-weird" not in build
+
+
+# --- B5: quoted sublibrary names -----------------------------------------------------------
+
+
+_QUOTED_SUB = (
+    "cabal-version: 3.0\nname: demo\nversion: 1\n\n"
+    "library\n  build-depends: base, demo:helper\n\n"
+    'library "helper"\n  build-depends: base, helper-dep\n'
+)
+
+
+def test_quoted_sublibrary_is_resolved_by_unquoted_name():
+    info = parse_cabal(_QUOTED_SUB)
+    assert [(s.name, s.used) for s in info.sublibraries] == [("helper", True)]
+    assert "helper-dep" in _names(info)
+
+
+def test_unreferenced_quoted_sublibrary_is_never_stripped():
+    # the awk drop matches the raw header token, so a quoted header cannot be stripped safely
+    text = _QUOTED_SUB.replace("base, demo:helper", "base")
+    info, files = generate_offline(text, "1", {})
+    assert "drop sublibrary" not in files["build.sh"]
+    assert [(s.name, s.used) for s in info.sublibraries] == [("helper", True)]
+
+
+# --- B6: apostrophes are literal in reference paths ----------------------------------------
+
+
+def test_dir_reference_keeps_literal_apostrophes():
+    assert dir_still_referenced(_refs("zlib'/x.c"), "zlib'", {})
+    assert not dir_still_referenced(_refs("zlib/x.c"), "zlib'", {})
+    assert not dir_still_referenced(_refs("zlib'/x.c"), "zlib", {})
+
+
+def test_double_quotes_stripped_at_parse_time():
+    text = (
+        'cabal-version: 3.0\nname: n\nversion: 1\nlicense-file: "LIC ENSE"\n\n'
+        'library\n  build-depends: base\n  c-sources: "cbits/a b.c", cbits/d.c\n'
+    )
+    info = parse_cabal(text)
+    refs = [p for p, _ in info.source_refs]
+    assert "cbits/a b.c" in refs
+    assert "LIC ENSE" in refs
+    assert dir_still_referenced(info, "cbits", {})

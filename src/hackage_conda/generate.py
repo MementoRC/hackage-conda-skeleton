@@ -124,6 +124,9 @@ def _possible_anywhere(dep: Dep) -> bool:
     return _oses_any_flags(dep) != frozenset()
 
 
+_CONDA_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+
+
 def build_tool_deps(
     info: CabalInfo,
     ov: dict,
@@ -140,17 +143,25 @@ def build_tool_deps(
     tools = mapping.load_build_tools() if tools is None else tools
     patched = bool(ov.get("patches"))
     drop = {d.lower() for d in ov.get("drop_tools", [])}
+    pinned = {k.lower(): v for k, v in ov.get("dep_versions", {}).items()}
     out: list[dict[str, str]] = []
     todos: list[str] = []
     seen: set[tuple[str, str]] = set()
     for t in info.build_tools:
         key = t.name.lower()
-        if key in boot or key in drop or (key in tools and tools[key] is None):
+        # the tool map comes first: a mapped tool is an executable package, never a boot library
+        # (legacy `build-tools: cabal` must not vanish into the Cabal boot library)
+        if key in drop or (key in tools and tools[key] is None):
+            continue
+        if key not in tools and key in boot:
+            continue
+        conda = tools.get(key) or f"haskell-{key}"
+        if key not in tools and not _CONDA_NAME_RE.fullmatch(conda):
+            todos.append(f"TODO: map build tool {t.name}")
             continue
         oses = _oses_any_flags(t) if patched else dep_oses(t, flag_vals)
         if oses == frozenset():
             continue
-        conda = tools.get(key) or f"haskell-{key}"
         selector = ""
         if oses is None:
             todos.append(f"TODO: conditional build tool {t.name} (if {t.condition}); check it")
@@ -160,7 +171,16 @@ def build_tool_deps(
             todos.append(f"TODO: verify build tool {t.name} is packaged as {conda}")
         if (conda, selector) not in seen:
             seen.add((conda, selector))
-            out.append({"name": conda, "sel": selector, "guard": sel_guard(selector)})
+            version = pinned.get(key) or pinned.get(conda.lower()) or ""
+            out.append(
+                {
+                    "name": conda,
+                    "sel": selector,
+                    "guard": sel_guard(selector),
+                    "version": version,
+                    "var": "tool_" + re.sub(r"\W", "_", conda) + "_version",
+                }
+            )
     return out, todos
 
 
@@ -246,7 +266,8 @@ def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
 
 def _ref_parts(path: str) -> list[str]:
     """Case-folded components of a normalised relative path; [] for empty or `.`."""
-    p = path.strip("\"'").replace("\\", "/")
+    # syntactic double quotes are removed at parse time (cabal._paths); characters here are literal
+    p = path.replace("\\", "/")
     if not p:
         return []
     p = posixpath.normpath(p)
