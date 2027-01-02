@@ -442,6 +442,17 @@ def vendored_system_libs(
     return out, kept
 
 
+def _first_per_dir(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(package, dir) pairs keeping the first per dir, so each dir is renamed once."""
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for pkg, d in pairs:
+        if d not in seen:
+            seen.add(d)
+            out.append((pkg, d))
+    return out
+
+
 def _map_c_libs(info: CabalInfo, c_libs: dict) -> tuple[list[str], list[str]]:
     mapped: list[str] = []
     unknown: list[str] = []
@@ -590,7 +601,7 @@ def render_package(
     pre_build = [
         f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
         f"mv -- {shlex.quote(d)} {shlex.quote(d + '.unused')}"
-        for pkg, d in vendored_libs
+        for pkg, d in _first_per_dir(vendored_libs)
     ]
     pre_build += [
         f"# vendored {d.encode('unicode_escape').decode('ascii')}/ kept: a component still references paths under it"

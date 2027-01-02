@@ -141,6 +141,18 @@ _NON_REF_KEYS = frozenset(
 )
 
 
+# package-level list fields read from the top of the file (component fields keep every
+# occurrence already, see _entries)
+_LIST_FIELDS = frozenset(
+    {
+        "data-files",
+        "license-file",
+        "license-files",
+        "extra-source-files",
+        "extra-doc-files",
+        "extra-tmp-files",
+    }
+)
 _CONTROL_RE = re.compile(r"^(?:if|elif|else)\b", re.IGNORECASE)
 _INDENT_CHARS = " \u00a0"
 _QUOTED_RE = re.compile(r'"[^"]*"')
@@ -758,15 +770,30 @@ def _unquote(word: str) -> str:
     return word
 
 
+def _pkgconfig_names(value: str) -> list[str]:
+    """Package names of a `pkgconfig-depends` value; a quoted name is unquoted and decoded."""
+    names: list[str] = []
+    for item in _split_commas(value):
+        item = item.strip()
+        if item.startswith('"'):
+            toks = _paths(item)
+            if toks:
+                names.append(toks[0])
+            continue
+        pm = _PKGCONFIG_RE.match(item)
+        if pm:
+            names.append(pm.group(1))
+    return names
+
+
 def _any_mapped_c_lib(entries_lists: Collection[list], c_libs: dict) -> bool:
     """Whether any component names a C library that `c_libs` maps to a conda package."""
     for entries in entries_lists:
         for key, value, _ in entries:
             if key == "pkgconfig-depends":
-                matches = (_PKGCONFIG_RE.match(i) for i in _split_commas(value))
-                names = [pm.group(1) for pm in matches if pm]
+                names = _pkgconfig_names(value)
             elif key == "extra-libraries":
-                names = [x for x in re.split(r"[,\s]+", value) if x]
+                names = _paths(value)
             else:
                 continue
             if any(c_libs.get(n) for n in names):
@@ -805,9 +832,12 @@ def parse_cabal(
         m = _FIELD_RE.match(header)
         if m:
             key = m.group(1).lower()
-            if key not in fields:
-                parts = [m.group(2)] if m.group(2) else []
-                fields[key] = parts + [line.strip() for line in body]
+            parts = [m.group(2)] if m.group(2) else []
+            parts += [line.strip() for line in body]
+            if key in _LIST_FIELDS:  # monoidal: repeated occurrences concatenate
+                fields.setdefault(key, []).extend(parts)
+            elif key not in fields:
+                fields[key] = parts
             continue
         unquoted = _QUOTED_RE.sub('""', header)
         if "{" in unquoted or "}" in unquoted:
@@ -936,12 +966,9 @@ def parse_cabal(
     mods: list[tuple[str, str | None]] = []
     for key, value, conds in roots + used_entries:
         if key == "pkgconfig-depends":
-            for item in _split_commas(value):
-                pm = _PKGCONFIG_RE.match(item)
-                if pm:
-                    pc.append(pm.group(1))
+            pc.extend(_pkgconfig_names(value))
         elif key == "extra-libraries":
-            libs.extend(x for x in re.split(r"[,\s]+", value) if x)
+            libs.extend(_paths(value))
         elif key == "c-sources":
             info.c_sources.extend((x, _cond(conds)) for x in _paths(value))
         if key not in _NON_REF_KEYS:
