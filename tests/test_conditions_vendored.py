@@ -59,7 +59,7 @@ def test_condition_platform_subset_and_selectors():
     oses = condition_oses("!flag(pkg-config) && os(windows)", flags)
     assert oses == {"windows"}
     assert os_selector(oses) == "win"
-    assert os_selector(condition_oses("not (os(windows))", {})) == "unix"
+    assert os_selector(condition_oses("!(os(windows))", {})) == "unix"
     assert os_selector(condition_oses("os(osx) || os(darwin)", {})) == "osx"
 
 

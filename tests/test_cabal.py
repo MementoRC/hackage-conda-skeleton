@@ -126,8 +126,8 @@ def test_if_elif_else_chain():
         "  else\n    build-depends: dc\n"
     )
     assert conds["da"] == "flag(a)"
-    assert conds["db"] == "(flag(b)) && not (flag(a))"
-    assert conds["dc"] == "not ((flag(a)) || (flag(b)))"
+    assert conds["db"] == "(flag(b)) && !(flag(a))"
+    assert conds["dc"] == "!((flag(a)) || (flag(b)))"
     flags = {"a": False, "b": False}
     assert condition_oses(conds["dc"], flags) == frozenset(OSES)
     assert condition_oses(conds["db"], {"a": False, "b": True}) == frozenset(OSES)
@@ -141,9 +141,23 @@ def test_else_if_chain():
         "  else if flag(c)\n    build-depends: dc\n"
         "  else\n    build-depends: dd\n"
     )
-    assert conds["db"] == "(flag(b)) && not (flag(a))"
-    assert conds["dc"] == "(flag(c)) && not ((flag(a)) || (flag(b)))"
-    assert conds["dd"] == "not ((flag(a)) || (flag(b)) || (flag(c)))"
+    assert conds["db"] == "(flag(b)) && !(flag(a))"
+    assert conds["dc"] == "(flag(c)) && !((flag(a)) || (flag(b)))"
+    assert conds["dd"] == "!((flag(a)) || (flag(b)) || (flag(c)))"
+
+
+def test_trailing_comments_in_predicates_are_ignored():
+    conds = _cond_of(
+        "  if impl(ghc >= 9.10) -- GHC 9.10+\n    build-depends: da\n"
+        "  elif flag(b) --c\n    build-depends: db\n"
+        "  else if flag(foo--bar)--x\n    build-depends: dc\n"
+        "  else -- none\n    build-depends: dd\n"
+    )
+    assert conds["da"] == "impl(ghc >= 9.10)"
+    assert conds["db"] == "(flag(b)) && !(impl(ghc >= 9.10))"
+    # `--` inside an identifier is kept; after `)` it starts a comment
+    assert conds["dc"] == "(flag(foo--bar)) && !((impl(ghc >= 9.10)) || (flag(b)))"
+    assert conds["dd"] == "!((impl(ghc >= 9.10)) || (flag(b)) || (flag(foo--bar)))"
 
 
 def test_chains_do_not_leak_between_nested_blocks():
@@ -151,8 +165,8 @@ def test_chains_do_not_leak_between_nested_blocks():
         "  if flag(a)\n    if flag(b)\n      build-depends: d1\n    else\n      build-depends: d2\n"
         "  else\n    build-depends: d3\n"
     )
-    assert conds["d2"] == "(flag(a)) && (not (flag(b)))"
-    assert conds["d3"] == "not (flag(a))"
+    assert conds["d2"] == "(flag(a)) && (!(flag(b)))"
+    assert conds["d3"] == "!(flag(a))"
 
 
 def test_sublibrary_brace_group_marks_all_used():
@@ -391,7 +405,7 @@ def test_zlib_pkgconfig_extra_libs_and_nested_conditions():
     helper = _deps(info)["unknown-win-helper"]
     assert helper.condition is not None
     assert "os(windows)" in helper.condition
-    assert "not (flag(pkg-config))" in helper.condition
+    assert "!(flag(pkg-config))" in helper.condition
 
 
 def test_normalise_repo():
