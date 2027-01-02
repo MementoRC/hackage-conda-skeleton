@@ -127,12 +127,70 @@ def _possible_anywhere(dep: Dep) -> bool:
 _CONDA_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
 
+_TODO_MARKER = "!todo:"
+# platform class of a build_tools.yaml mapping -> the OSes it covers
+_CLASS_OSES = {
+    "unix": frozenset({"linux", "osx"}),
+    "non-unix": frozenset({"windows"}),
+    "osx": frozenset({"osx"}),
+    "linux": frozenset({"linux"}),
+}
+
+
+def _tool_variants(entry: mapping.ToolEntry) -> list[tuple[frozenset[str] | None, str | None]]:
+    """(OSes the value applies to or None for all, conda name / todo marker / None)."""
+    if isinstance(entry, dict):
+        return [(_CLASS_OSES[cls], val) for cls, val in entry.items()]
+    return [(None, entry)]
+
+
+def _add_todo(todos: list[str], text: str) -> None:
+    if text not in todos:
+        todos.append(text)
+
+
+def _emit_tool(
+    out: list[dict[str, str]],
+    seen: set[tuple[str, str]],
+    pins: dict[str, str],
+    name: str,
+    key: str,
+    conda: str,
+    selector: str,
+    pinned: dict[str, str],
+) -> None:
+    if conda.startswith("${{"):  # compiler-mapped: a version pin has nothing to attach to
+        if key in pinned:
+            raise ValueError(
+                f"dep_versions pin for build tool {name} is invalid: it maps to {conda}"
+            )
+        pin = ""
+    else:
+        # aliases of one conda package share its pin: resolve before dedup drops an entry
+        pin = pinned.get(key) or pinned.get(conda.lower()) or ""
+    if pin and pins.setdefault(conda, pin) != pin:
+        raise ValueError(
+            f"conflicting dep_versions pins for build tool {conda}: {pins[conda]} vs {pin}"
+        )
+    if (conda, selector) not in seen:
+        seen.add((conda, selector))
+        out.append(
+            {
+                "name": conda,
+                "sel": selector,
+                "guard": sel_guard(selector),
+                "version": "",
+                "var": "tool_" + re.sub(r"\W", "_", conda) + "_version",
+            }
+        )
+
+
 def build_tool_deps(
     info: CabalInfo,
     ov: dict,
     boot: set[str],
     flag_vals: dict[str, bool],
-    tools: dict[str, str | None] | None = None,
+    tools: dict[str, mapping.ToolEntry] | None = None,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Build requirements for the package's build tools, as ({name, sel, guard}, todo comments).
 
@@ -162,44 +220,34 @@ def build_tool_deps(
             continue
         if key not in tools and key in boot:
             continue
-        conda = tools.get(key) or f"haskell-{key}"
-        if key not in tools and not _CONDA_NAME_RE.fullmatch(conda):
-            todos.append(f"TODO: map build tool {t.name}")
-            continue
+        if key in tools:
+            variants = _tool_variants(tools[key])
+        else:
+            conda = f"haskell-{key}"
+            if not _CONDA_NAME_RE.fullmatch(conda):
+                todos.append(f"TODO: map build tool {t.name}")
+                continue
+            variants = [(None, conda)]
         oses = _oses_any_flags(t) if patched else dep_oses(t, flag_vals)
         if oses == frozenset():
             continue
-        selector = ""
         if oses is None:
-            todos.append(f"TODO: conditional build tool {t.name} (if {t.condition}); check it")
-        elif oses != frozenset(OSES):
-            selector = os_selector(oses)
+            _add_todo(todos, f"TODO: conditional build tool {t.name} (if {t.condition}); check it")
         if key not in tools:
-            todos.append(f"TODO: verify build tool {t.name} is packaged as {conda}")
-        if conda.startswith("${{"):  # compiler-mapped: a version pin has nothing to attach to
-            if key in pinned:
-                raise ValueError(
-                    f"dep_versions pin for build tool {t.name} is invalid: it maps to {conda}"
-                )
-            pin = ""
-        else:
-            # aliases of one conda package share its pin: resolve before dedup drops an entry
-            pin = pinned.get(key) or pinned.get(conda.lower()) or ""
-        if pin and pins.setdefault(conda, pin) != pin:
-            raise ValueError(
-                f"conflicting dep_versions pins for build tool {conda}: {pins[conda]} vs {pin}"
-            )
-        if (conda, selector) not in seen:
-            seen.add((conda, selector))
-            out.append(
-                {
-                    "name": conda,
-                    "sel": selector,
-                    "guard": sel_guard(selector),
-                    "version": "",
-                    "var": "tool_" + re.sub(r"\W", "_", conda) + "_version",
-                }
-            )
+            _add_todo(todos, f"TODO: verify build tool {t.name} is packaged as {variants[0][1]}")
+        for cls_oses, value in variants:
+            if value is None:
+                continue
+            # the tool's own condition and the platform class combine as an OS set intersection
+            eff = cls_oses if oses is None else oses if cls_oses is None else oses & cls_oses
+            if eff == frozenset():
+                continue
+            selector = "" if eff is None or eff == frozenset(OSES) else os_selector(eff)
+            if value.startswith(_TODO_MARKER):
+                where = f" ({selector})" if selector else ""
+                _add_todo(todos, f"TODO: {value[len(_TODO_MARKER) :].strip()}{where}")
+                continue
+            _emit_tool(out, seen, pins, t.name, key, value, selector, pinned)
     for entry in out:
         entry["version"] = pins.get(entry["name"], "")
     return out, todos
@@ -295,24 +343,47 @@ def _ref_parts(path: str) -> list[str]:
     return [] if p == "." else p.casefold().split("/")
 
 
+def _raw_ref_parts(path: str) -> list[str]:
+    """Case-folded components without resolving `..`; empty and `.` components dropped."""
+    return [c for c in path.replace("\\", "/").casefold().split("/") if c not in ("", ".")]
+
+
+def _parts_under(parts: list[str], dparts: list[str]) -> bool:
+    return len(parts) >= len(dparts) and all(
+        a == b or any(c in a for c in "*?[{") for a, b in zip(parts, dparts, strict=False)
+    )
+
+
+def _path_refs_dir(path: str, dparts: list[str]) -> bool:
+    """Path field value under `d`, judged on the normalised and on the raw components."""
+    return _parts_under(_ref_parts(path), dparts) or _parts_under(_raw_ref_parts(path), dparts)
+
+
+def _option_refs_dir(token: str, dparts: list[str]) -> bool:
+    """Raw option token mentioning `d` followed by `/` or the end of the token, anywhere inside."""
+    t = token.replace("\\", "/").casefold()
+    return re.search(re.escape("/".join(dparts)) + r"(?:/|$)", t) is not None
+
+
 def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
     """True if an active component may still use a path under vendored dir `d`.
 
     Over-keeping is safe: only a reference whose condition is false on every platform with the
-    resolved flags is ignored; unevaluable conditions count as references. References and `d`
-    are normalised (`./`, `//`, `..` and backslashes) and `d` must be a path prefix on
-    component boundaries. Components are compared literally (no regex or glob interpretation)
-    and case-folded, since osx and non-unix filesystems are case-insensitive. A glob-looking
-    component may match any directory name, so it counts as a reference.
+    resolved flags is ignored; unevaluable conditions count as references. Path fields: the
+    reference and `d` are normalised (`./`, `//`, `..` and backslashes) or taken raw, and `d`
+    must be a path prefix on component boundaries. Components are compared literally (no regex
+    or glob interpretation) and case-folded, since osx and non-unix filesystems are
+    case-insensitive. A glob-looking component may match any directory name, so it counts as a
+    reference. Option fields (`-isystemzlib/compat`): any raw token containing `d` followed by
+    `/` or the token end counts.
     """
     dparts = _ref_parts(d)
     if not dparts:
         return False
-    for path, cond in info.source_refs:
-        parts = _ref_parts(path)
-        if len(parts) < len(dparts) or not all(
-            a == b or any(c in a for c in "*?[{") for a, b in zip(parts, dparts, strict=False)
-        ):
+    refs = [(p, c, _path_refs_dir(p, dparts)) for p, c in info.source_refs]
+    refs += [(p, c, _option_refs_dir(p, dparts)) for p, c in info.option_refs]
+    for _path, cond, hit in refs:
+        if not hit:
             continue
         if cond is not None:
             try:

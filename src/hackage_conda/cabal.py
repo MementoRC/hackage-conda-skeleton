@@ -101,6 +101,8 @@ class CabalInfo:
     pruned: bool = False
     # appended last so positional construction with the earlier fields keeps working
     build_tools: list[Dep] = field(default_factory=list)
+    # raw tokens of cc/cpp/ld/ghc-options style fields; matched by substring, not by path prefix
+    option_refs: list[tuple[str, str | None]] = field(default_factory=list)
 
 
 _OPTION_KEYS = frozenset(
@@ -116,55 +118,6 @@ _OPTION_KEYS = frozenset(
         "cmm-options",
     }
 )
-# flag prefixes that glue a directory or file to the flag; longest first
-_OPTION_PREFIXES = tuple(
-    sorted(
-        (
-            "-I",
-            "-L",
-            "-i",
-            "-iquote",
-            "-isystem",
-            "-idirafter",
-            "-include",
-            "-imacros",
-            "-optc-I",
-            "-optc-L",
-            "-optP-I",
-            "-optl-L",
-            "-optl-I",
-            "-optcxx-I",
-            "-optCmm-I",
-            "-optc-include",
-            "-optP-include",
-            "-Wl,-rpath,",
-            "-rpath",
-        ),
-        key=len,
-        reverse=True,
-    )
-)
-
-
-def _option_paths(value: str) -> list[str]:
-    """Candidate paths in compiler/linker option fields, over-inclusively.
-
-    Every token is a candidate as is (covers `-I dir`, `-include path`, bare paths). Each token
-    and each piece of it split on `=`, `,` and `:` (`-Wl,--version-script=dir/x.map`) is also a
-    candidate with a known flag prefix stripped (`-Idir`, `-optc-Idir`).
-    """
-    out: list[str] = []
-    for tok in _paths(value):
-        out.append(tok)
-        for piece in (tok, *filter(None, re.split(r"[=,:]", tok))):
-            if piece != tok:
-                out.append(piece)
-            for pre in _OPTION_PREFIXES:
-                if piece.startswith(pre) and len(piece) > len(pre):
-                    out.append(piece[len(pre) :].removeprefix("="))
-                    break
-    return out
-
 
 _PATH_KEYS = frozenset(
     {
@@ -988,7 +941,7 @@ def parse_cabal(
         if key in _PATH_KEYS:
             info.source_refs.extend((x, _cond(conds)) for x in _paths(value))
         elif key in _OPTION_KEYS:
-            info.source_refs.extend((x, _cond(conds)) for x in _option_paths(value))
+            info.option_refs.extend((x, _cond(conds)) for x in _paths(value))
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:
         if key == "exposed-modules":

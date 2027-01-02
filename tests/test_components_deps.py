@@ -11,6 +11,7 @@ from hackage_conda.generate import (
     generate_offline,
     render_package,
 )
+from hackage_conda.mapping import load_build_tools
 
 
 def _names(info: CabalInfo) -> set[str]:
@@ -425,7 +426,8 @@ def test_dir_reference_is_normalised():
     assert dir_still_referenced(_refs("cbits//x.c"), "cbits", {})
     assert dir_still_referenced(_refs("cbits\\x.c"), "cbits", {})
     assert dir_still_referenced(_refs("src/../cbits/x.c"), "cbits", {})
-    assert not dir_still_referenced(_refs("cbits/../other/x.c"), "cbits", {})
+    assert dir_still_referenced(_refs("cbits/../other/x.c"), "cbits", {})  # raw components
+    assert not dir_still_referenced(_refs("other/x.c"), "cbits", {})
     assert not dir_still_referenced(_refs("../cbits/x.c"), "cbits", {})
 
 
@@ -673,3 +675,88 @@ def test_double_quotes_stripped_at_parse_time():
     assert "cbits/a b.c" in refs
     assert "LIC ENSE" in refs
     assert dir_still_referenced(info, "cbits", {})
+
+
+# --- structural: option tokens by substring, raw components, per-platform tools -------------
+
+
+def _opt_info(field: str, value: str) -> CabalInfo:
+    return parse_cabal(
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        f"  {field}: {value}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ghc-options", "-optP-isystemzlib/compat"),
+        ("cc-options", "-Izlib/../compat"),
+        ("ld-options", "-Wl,--foo=Zlib\\x"),
+        ("cc-options", "-DDIR=zlib"),
+    ],
+)
+def test_option_token_substring_keeps_dir(field, value):
+    assert dir_still_referenced(_opt_info(field, value), "zlib", {})
+
+
+def test_option_token_without_dir_boundary_does_not_keep_dir():
+    assert not dir_still_referenced(_opt_info("cc-options", "-Izlibx/inc -DFOO"), "zlib", {})
+
+
+def test_raw_components_keep_dir_for_path_fields():
+    assert dir_still_referenced(_opt_info("c-sources", "zlib/../x.c"), "zlib", {})
+
+
+def _tool_info(body: str = "") -> CabalInfo:
+    return parse_cabal(
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n" + body
+    )
+
+
+def test_gawk_unix_and_non_unix_rendering():
+    info = _tool_info("  build-tool-depends: gawk:gawk\n")
+    out, todos = build_tool_deps(info, {}, set(), {}, load_build_tools())
+    assert [(t["name"], t["sel"]) for t in out] == [("gawk", "unix")]
+    assert todos == []
+    recipe = generate_offline(
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  build-tools: awk\n",
+        "1",
+        {},
+    )[1]["recipe.yaml"]
+    assert "- if: unix\n      then:\n        - gawk" in recipe
+    assert "m2-gawk" in recipe
+
+
+def test_runghc_osx_todo_only():
+    out, todos = build_tool_deps(
+        _tool_info("  build-tools: runghc\n"), {}, set(), {}, load_build_tools()
+    )
+    assert out == []
+    assert len(todos) == 1
+    assert todos[0].startswith("TODO: ghc on osx lacks runghc")
+    assert "(osx)" in todos[0]
+
+
+def test_per_platform_tool_combines_with_condition_selector():
+    tools = {"foo": {"unix": "foo-unix", "non-unix": "foo-win", "osx": None}}
+    cond = "  if os(linux) || os(windows)\n    build-tools: foo\n"
+    out, _ = build_tool_deps(_tool_info(cond), {}, set(), {}, tools)
+    assert sorted((t["name"], t["sel"]) for t in out) == [
+        ("foo-unix", "linux"),
+        ("foo-win", "win"),
+    ]
+    plain, _ = build_tool_deps(_tool_info("  build-tools: foo\n"), {}, set(), {}, tools)
+    assert sorted((t["name"], t["sel"]) for t in plain) == [
+        ("foo-unix", "unix"),
+        ("foo-win", "win"),
+    ]
+
+
+def test_per_platform_tool_todo_marker_carries_selector():
+    tools = {"foo": {"osx": "!todo: no foo on osx", "linux": "foo"}}
+    cond = "  if os(osx) || os(windows)\n    build-tools: foo\n"
+    out, todos = build_tool_deps(_tool_info(cond), {}, set(), {}, tools)
+    assert out == []
+    assert todos == ["TODO: no foo on osx (osx)"]
