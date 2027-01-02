@@ -364,14 +364,15 @@ def _path_refs_dir(path: str, dparts: list[str]) -> bool:
     )
 
 
-_REF_SEPS = "\\s,:;=\"'(/"
+_REF_SEPS = "\\s,:;=\"'(/@"
 _SEP_END_RE = re.compile(rf"[{_REF_SEPS}]$")
 _FLAG_PREFIX_RE = re.compile(rf"(?:^|[{_REF_SEPS}])(?:-[a-z]+)+$", re.IGNORECASE)
 
 
 def _text_refs_dir(text: str, dparts: list[str]) -> bool:
     """`d` occurs in the text after start, a separator or a glued option flag (`-Izlib`, but not
-    the library flag `-lzlib`), and before `/`, a separator or the end; case-insensitive."""
+    the library flag `-lzlib`; `@zlib` response files count), and before `/`, a separator or the
+    end; case-insensitive."""
     t = text.replace("\\", "/")
     pattern = re.escape("/".join(dparts)) + rf"(?=[{_REF_SEPS}]|$)"
     for m in re.finditer(pattern, t, re.IGNORECASE):
@@ -390,7 +391,7 @@ def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> boo
     Over-keeping is safe: only a reference whose condition is false on every platform with the
     resolved flags is ignored; unevaluable conditions count as references. Every field value of
     an active block is scanned (source_refs tokens). `d` (case-folded, backslashes as `/`) counts
-    as referenced when it follows start, a separator (whitespace , : ; = " ' ( /) or a glued
+    as referenced when it follows start, a separator (whitespace , : ; = " ' ( / @) or a glued
     option flag (`-Izlib`) and precedes `/`, a separator or the end. Separately the token and
     `d` are normalised (`./`, `//`, `..`) or taken raw and compared as path prefixes on
     component boundaries, literally and case-folded; a glob-looking component may match any

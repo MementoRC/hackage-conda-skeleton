@@ -609,6 +609,14 @@ def test_option_reference_keeps_vendored_zlib():
     assert not dir_still_referenced(parse_cabal(text.replace("zlib/", "zlibx/")), "zlib", {})
 
 
+def test_response_file_option_keeps_vendored_zlib():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  extra-libraries: z\n  c-sources: cbits/wrapper.c\n  cc-options: @zlib/compat.rsp\n"
+    )
+    assert dir_still_referenced(parse_cabal(text), "zlib", {})
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
