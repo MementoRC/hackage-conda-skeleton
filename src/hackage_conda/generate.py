@@ -102,7 +102,8 @@ def select_deps(
     """The haskell deps a recipe renders; shared by version lookup and rendering.
 
     Patches may change flag defaults and flag conditions, so with patches flags count as unknown:
-    a dep is left out only if its condition is false on every platform for every flag value.
+    a dep is left out only if os()/arch() make its condition false on every platform for every
+    flag value. impl() is not judged either, since a patch may change it.
     """
     if not ov.get("patches"):
         return hs_dependencies(info, ov, boot, flag_vals)
@@ -503,7 +504,10 @@ def _parse_for_overrides(cabal_text: str, ov: dict) -> CabalInfo:
     """Parse with the override flags. Patches may rewrite the .cabal file Setup reads and their
     content is not known here, so any patch disables component pruning (flags stay pinned)."""
     return parse_cabal(
-        cabal_text, parse_flag_overrides(ov.get("flags", [])), prune=not ov.get("patches")
+        cabal_text,
+        parse_flag_overrides(ov.get("flags", [])),
+        prune=not ov.get("patches"),
+        c_libs=mapping.load_c_libs(),
     )
 
 

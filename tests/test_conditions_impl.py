@@ -22,6 +22,9 @@ CASES = [
     ("impl(ghc <= 9.10.3.1)", True),
     ("impl(ghc==9.10.*)", True),
     ("impl(ghc == 9.10.*)", True),
+    ("impl(ghc < 9.10.3.0)", True),  # 9.10.3 < 9.10.3.0: no zero padding
+    ("impl(ghc >= 9.10.3.0)", False),
+    ("impl(ghc == 9.10.3.0)", False),
     ("impl(ghc == 9.8.*)", False),
     ("impl(ghc == 9.*)", True),
     ("impl(ghc ^>= 9.10.1)", True),

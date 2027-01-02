@@ -161,10 +161,50 @@ def test_override_wins_over_boot_check():
     assert "-f new" in _boot_sh(_boot_cabal(), ov={"flags": ["-f new"]})
 
 
-def test_both_values_impossible_raises_naming_flag():
+def test_both_values_impossible_keeps_default_and_warns():
     body = "  if flag(new)\n    build-depends: base >= 5\n  else\n    build-depends: base < 4\n"
-    with pytest.raises(ValueError, match="new"):
-        parse_cabal(_boot_cabal(body=body))
+    with pytest.warns(UserWarning, match="new"):
+        info = parse_cabal(_boot_cabal(body=body))
+    assert {f.name: f.default for f in info.flags} == {"new": True, "other": True}
+
+
+def test_set_range_in_build_depends_counts_for_boot_check():
+    body = "  if flag(new)\n    build-depends: base ^>= {4.19, 4.21}\n"
+    info = parse_cabal(_boot_cabal(body=body))
+    assert not {f.name: f.default for f in info.flags}["new"]
+    body = "  if flag(new)\n    build-depends: base == {4.19, 4.20.2.0}\n"
+    info = parse_cabal(_boot_cabal(body=body))
+    assert {f.name: f.default for f in info.flags}["new"]
+
+
+def test_violation_in_used_executable_flips_by_component_name():
+    text = (
+        _boot_cabal(body="") + "\nexecutable tool\n  if flag(new)\n    build-depends: base >= 5\n"
+    )
+    info = parse_cabal(text)
+    assert not {f.name: f.default for f in info.flags}["new"]
+
+
+def test_c_lib_flags_are_never_flipped():
+    text = (
+        "name: n\nversion: 1\n\nflag pkg-config\n  default: True\n\n"
+        "flag bundled-c-z\n  default: True\n\nlibrary\n  build-depends: base\n"
+        "  if flag(pkg-config) || flag(bundled-c-z)\n    build-depends: base >= 5\n"
+    )
+    info = parse_cabal(text)
+    assert {f.name: f.default for f in info.flags} == {"pkg-config": True, "bundled-c-z": True}
+
+
+def test_c_lib_flag_effective_value_is_used_for_other_flags():
+    text = (
+        "name: n\nversion: 1\n\nflag pkg-config\n  default: False\n\nflag new\n  default: True\n\n"
+        "library\n  build-depends: base\n  pkgconfig-depends: libz\n"
+        "  if flag(new) && flag(pkg-config)\n    build-depends: base >= 5\n"
+    )
+    assert {f.name: f.default for f in parse_cabal(text, c_libs={"libz": "zlib"}).flags}[
+        "new"
+    ] is False
+    assert {f.name: f.default for f in parse_cabal(text).flags}["new"] is True
 
 
 def test_unconditional_impossible_bound_is_not_blamed_on_flags():
@@ -173,9 +213,9 @@ def test_unconditional_impossible_bound_is_not_blamed_on_flags():
     assert "-f other" in sh
 
 
-def test_unbuildable_main_library_under_default_flips():
+def test_unbuildable_main_library_is_not_a_flip_criterion():
     info = parse_cabal(_boot_cabal(body="  if flag(new)\n    buildable: False\n"))
-    assert {f.name: f.default for f in info.flags} == {"new": False, "other": True}
+    assert {f.name: f.default for f in info.flags} == {"new": True, "other": True}
 
 
 def test_os_conditional_boot_bound_does_not_flip():
@@ -189,14 +229,21 @@ def test_unknown_package_and_satisfiable_bound_do_not_flip():
 
 
 def test_version_in_range_handles_trailing_zero_versions():
-    from hackage_conda.conditions import version_in_range
+    from hackage_conda.conditions import CondError, version_in_range
 
     base = (4, 20, 2, 0)
     assert version_in_range(">=4.5 && <5", base)
-    assert version_in_range("== 4.20.2", base)
+    assert not version_in_range("== 4.20.2", base)  # no zero padding in Cabal
+    assert version_in_range("== 4.20.2.0", base)
+    assert version_in_range(">= 4.20.2", base)
     assert version_in_range("^>= 4.20", base)
     assert not version_in_range(">= 5", base)
     assert not version_in_range("< 4.20", base)
+    assert version_in_range("== {4.19, 4.20.2.0}", base, allow_sets=True)
+    assert not version_in_range("== {4.19, 4.20.2}", base, allow_sets=True)
+    assert version_in_range("^>= {4.19, 4.20}", base, allow_sets=True)
+    with pytest.raises(CondError):
+        version_in_range("== {4.19, 4.20.2.0}", base)
 
 
 def test_override_still_prunes_and_contradiction_raises():

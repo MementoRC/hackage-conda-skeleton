@@ -329,6 +329,31 @@ def test_brace_in_quoted_section_argument_is_fine():
     assert parse_cabal(text).name == "n"
 
 
+def test_quoted_common_names_with_spaces_are_distinct_whole_tokens():
+    text = (
+        'name: n\nversion: 1\n\ncommon "shared {a}"\n  build-depends: dep-a\n\n'
+        'common "shared {b}"\n  build-depends: dep-b\n\n'
+        'library\n  import: "shared {b}"\n'
+    )
+    assert list(_deps(parse_cabal(text))) == ["dep-b"]
+
+
+def test_impl_false_dep_kept_when_patches_present():
+    from hackage_conda.generate import select_deps
+
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  if impl(ghc < 9)\n    build-depends: old-dep\n"
+        "  if os(plan9)\n    build-depends: plan-dep\n"
+    )
+    info = parse_cabal(text)
+    plain = [d.name for d in select_deps(info, {}, {"base"}, {})]
+    assert "old-dep" not in plain
+    patched = [d.name for d in select_deps(info, {"patches": ["fix.patch"]}, {"base"}, {})]
+    assert "old-dep" in patched
+    assert "plan-dep" not in patched
+
+
 def test_nbsp_indented_description_continuation():
     nb = "\u00a0\u00a0"
     text = (

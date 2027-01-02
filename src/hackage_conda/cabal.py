@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import re
+import warnings
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
@@ -231,11 +232,16 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
     return out
 
 
+def _import_names(value: str) -> list[str]:
+    """Common stanza names of an `import:` field; a quoted name is one token, as is."""
+    return [q or p for q, p in re.findall(r'"([^"]*)"|([^,\s"]+)', value) if q or p]
+
+
 def _expand(entries, commons, _seen: tuple[str, ...] = ()):
     out: list = []
     for e in entries:
         if e[0] == "import":
-            for n in re.split(r"[,\s]+", e[1]):
+            for n in _import_names(e[1]):
                 if n in _seen:
                     continue  # import cycle
                 uid = next(_uids)  # each import is its own block, apart from the importer's
@@ -387,24 +393,22 @@ def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
 def _boot_violations(
     library: list,
     sublibs: dict[str, list],
-    others: list[list],
+    others: dict[str, list],
     self_name: str,
     vals: dict[str, bool],
 ) -> set[tuple[str, str, str]]:
-    """Ways the package cannot be built against the GHC boot libraries under flag values `vals`.
+    """Boot-library bounds the package cannot meet under flag values `vals`.
 
-    Entries are (component, dependency or "unbuildable", condition). Only a build-depends on a
-    boot library whose range excludes the boot version, active on every OS, counts; so does a
-    non-buildable main library. Unknown packages and unevaluable conditions never count.
+    Entries are (component name, dependency, condition). Only a build-depends on a boot library
+    whose range excludes the boot version, active on every OS, in the main library or a used
+    component counts. Unknown packages and unevaluable conditions never count.
     """
-    if _prune_flags(library, vals) is not None:
-        return {("library", "unbuildable", "")}
     live_subs = {n: e for n, e in sublibs.items() if _prune_flags(e, vals) is None}
-    live_others = [e for e in others if _prune_flags(e, vals) is None]
-    roots = library + [x for e in live_others for x in e]
+    live_others = {k: e for k, e in others.items() if _prune_flags(e, vals) is None}
+    roots = library + [x for e in live_others.values() for x in e]
     used = _used_sublibs(roots, live_subs, self_name)
     comps = [("library", library)]
-    comps += [(f"component {i}", e) for i, e in enumerate(live_others)]
+    comps += [(k, e) for k, e in sorted(live_others.items())]
     comps += [(f"sublibrary {n}", live_subs[n]) for n in sorted(used)]
     out: set[tuple[str, str, str]] = set()
     for label, entries in comps:
@@ -418,7 +422,9 @@ def _boot_violations(
                 if not _active_everywhere(conds, vals):
                     continue
                 try:
-                    ok = version_in_range(m.group(3), BOOT_VERSIONS[m.group(1).lower()])
+                    ok = version_in_range(
+                        m.group(3), BOOT_VERSIONS[m.group(1).lower()], allow_sets=True
+                    )
                 except CondError:
                     continue
                 if not ok:
@@ -432,33 +438,40 @@ def _flip_boot_impossible_flags(
     rule_active: bool,
     library: list,
     sublibs: dict[str, list],
-    others: list[list],
+    others: dict[str, list],
+    c_lib_mapped: bool,
 ) -> None:
     """Flip automatic flags whose default cannot build against the GHC boot libraries.
 
     Cabal's solver would flip them, but build.sh pins every flag. Flags are judged one at a
-    time in name order, the others at their current value. Manual flags, overridden flags and
-    flags the system-C-lib rule decides are left alone. A flag whose two values both break the
-    build differently raises, so the user overrides it.
+    time in name order, the others at their effective value (override > system-C-lib rule >
+    default). A flag is flipped only if its current value introduces a boot-bound violation and
+    the other value introduces none. Never raises: if both values violate, the default stays
+    (the build then fails at solve) and a warning names the flag. Manual, overridden and C-lib
+    flags are left alone.
     """
     vals = {f.name: f.default for f in info.flags}
+    if rule_active and c_lib_mapped:
+        vals.update((n, n == "pkg-config") for n in vals if is_c_lib_flag(n))
     vals.update((n, on) for n, on in overrides.items() if n in vals)
     for f in sorted(info.flags, key=lambda x: x.name):
-        if f.manual or f.name in overrides or (rule_active and is_c_lib_flag(f.name)):
+        if f.manual or f.name in overrides or is_c_lib_flag(f.name):
             continue
         as_is = _boot_violations(library, sublibs, others, info.name, vals)
         flipped = _boot_violations(
             library, sublibs, others, info.name, {**vals, f.name: not vals[f.name]}
         )
-        only_now = as_is - flipped
-        if not only_now:
-            continue  # the current value is no worse than the other
+        if not as_is - flipped:
+            continue  # the current value introduces no violation
         if flipped - as_is:
             ghc = ".".join(map(str, GHC_VERSION))
-            raise ValueError(
+            warnings.warn(
                 f"automatic flag {f.name}: neither value builds against the GHC {ghc} boot "
-                f"libraries; choose one with a flags override (-f {f.name} or -f -{f.name})"
+                f"libraries; keeping the default, choose one with a flags override if the "
+                f"solve fails (-f {f.name} or -f -{f.name})",
+                stacklevel=2,
             )
+            continue
         f.default = vals[f.name] = not vals[f.name]
 
 
@@ -495,18 +508,45 @@ def _unquote(word: str) -> str:
     return word
 
 
+def _any_mapped_c_lib(entries_lists: Collection[list], c_libs: dict) -> bool:
+    """Whether any component names a C library that `c_libs` maps to a conda package."""
+    for entries in entries_lists:
+        for key, value, _ in entries:
+            if key == "pkgconfig-depends":
+                matches = (_PKGCONFIG_RE.match(i) for i in _split_commas(value))
+                names = [pm.group(1) for pm in matches if pm]
+            elif key == "extra-libraries":
+                names = [x for x in re.split(r"[,\s]+", value) if x]
+            else:
+                continue
+            if any(c_libs.get(n) for n in names):
+                return True
+    return False
+
+
+def _header_words(header: str) -> list[str]:
+    """Section header tokens; a double-quoted name (spaces and braces included) is one token."""
+    return re.findall(r'"[^"]*"|\S+', header)
+
+
 def parse_cabal(
-    text: str, flag_overrides: Collection[tuple[str, bool]] = (), prune: bool = True
+    text: str,
+    flag_overrides: Collection[tuple[str, bool]] = (),
+    prune: bool = True,
+    c_libs: dict | None = None,
 ) -> CabalInfo:
     """Parse cabal text. `flag_overrides` (name, enabled) sit over the flag defaults when
     deciding which components are non-buildable. `prune=False` keeps every component (used when
-    patches may change the .cabal file Setup reads)."""
+    patches may change the .cabal file Setup reads). `c_libs` (C library -> conda package) lets
+    the boot-library check see the system-C-lib rule's effect on pkg-config style flags."""
     fields: dict[str, list[str]] = {}
     commons: dict[str, list] = {}
     library: list = []
     sublibs: dict[str, list] = {}
     executables: list[list] = []
     foreign: list[list] = []
+    other_names: list[str] = []
+    foreign_names: list[str] = []
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     _check_no_braces(text)
@@ -521,10 +561,10 @@ def parse_cabal(
         unquoted = _QUOTED_RE.sub('""', header)
         if "{" in unquoted or "}" in unquoted:
             raise ValueError(f"brace-delimited cabal sections are not supported: {header[:60]!r}")
-        words = header.split()
+        words = _header_words(header)
         kind = words[0].lower()
         if kind == "common" and len(words) > 1:
-            commons[words[1]] = _entries(body)
+            commons[_unquote(words[1])] = _entries(body)
         elif kind == "library" and len(words) == 1:
             library = _entries(body)
         elif kind == "library" and len(words) == 2:
@@ -533,8 +573,10 @@ def parse_cabal(
                 unsafe.add(words[1])
         elif kind == "executable" and len(words) > 1:
             executables.append(_entries(body))
+            other_names.append(f"executable {words[1]}")
         elif kind == "foreign-library" and len(words) > 1:
             foreign.append(_entries(body))
+            foreign_names.append(f"foreign-library {words[1]}")
         elif kind == "flag" and len(words) > 1:
             ent = {k: v for k, v, _ in _entries(body)}
             info.flags.append(
@@ -581,13 +623,24 @@ def parse_cabal(
     overridden = {n.lower() for n, _ in flag_overrides}
     rule_active = any(f.name == "pkg-config" for f in info.flags)
     if prune:  # patches may rewrite bounds, so their presence (prune=False) skips the check
+        expanded_lib = _expand(library, commons)
+        expanded_subs = {n: _expand(e, commons) for n, e in sublibs.items()}
+        expanded_others: dict[str, list] = {}
+        for label, e in zip(other_names + foreign_names, executables + foreign, strict=True):
+            key = label
+            while key in expanded_others:
+                key += "'"
+            expanded_others[key] = _expand(e, commons)
         _flip_boot_impossible_flags(
             info,
             {n.lower(): on for n, on in flag_overrides},
             rule_active,
-            _expand(library, commons),
-            {n: _expand(e, commons) for n, e in sublibs.items()},
-            [_expand(e, commons) for e in executables + foreign],
+            expanded_lib,
+            expanded_subs,
+            expanded_others,
+            _any_mapped_c_lib(
+                [expanded_lib, *expanded_subs.values(), *expanded_others.values()], c_libs or {}
+            ),
         )
     # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
     # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.

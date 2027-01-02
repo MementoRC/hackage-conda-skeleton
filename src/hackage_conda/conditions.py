@@ -187,9 +187,7 @@ class _RangeParser:
         want = _version(ver.split("-", 1)[0])
         if op == "^>=":
             return want <= have < _upper_bound(want)
-        width = max(len(have), len(want))  # 4.20 == 4.20.0.0 in Cabal
-        have = (*have, *([0] * (width - len(have))))
-        want = (*want, *([0] * (width - len(want))))
+        # Cabal orders versions lexicographically on component lists, with no zero padding
         return {
             ">=": have >= want,
             "<=": have <= want,
@@ -199,9 +197,30 @@ class _RangeParser:
         }[op]
 
 
-def version_in_range(constraint: str, have: tuple[int, ...]) -> bool:
-    """Whether version `have` satisfies a Cabal version range (empty means any)."""
+_VERSION_SET_RE = re.compile(r"(==|\^>=)[ \t]*\{([^{}]*)\}")
+_PLAIN_VERSION = re.compile(rf"{_NUM}(?:\.{_NUM})*")
+
+
+def _expand_version_sets(text: str) -> str:
+    """Rewrite `== {a, b}` / `^>= {a, b}` (cabal-version >= 3.0) as `(== a || == b)`."""
+
+    def repl(m: re.Match[str]) -> str:
+        items = [i.strip(_WS) for i in m.group(2).split(",")]
+        if not all(_PLAIN_VERSION.fullmatch(i) for i in items):
+            raise CondError(f"unsupported version set: {text!r}")
+        return "(" + " || ".join(f"{m.group(1)} {i}" for i in items) + ")"
+
+    return _VERSION_SET_RE.sub(repl, text)
+
+
+def version_in_range(constraint: str, have: tuple[int, ...], allow_sets: bool = False) -> bool:
+    """Whether version `have` satisfies a Cabal version range (empty means any).
+
+    `allow_sets` accepts `== {a, b}` and `^>= {a, b}`, valid in build-depends only.
+    """
     text = constraint.strip(_WS)
+    if allow_sets:
+        text = _expand_version_sets(text)
     return _RangeParser(text, have).parse() if text else True
 
 
@@ -218,9 +237,15 @@ def _impl(arg: str) -> bool:
 
 class _Parser:
     def __init__(
-        self, toks: list[tuple[str, object]], flags: dict[str, bool], os_name: str, arch: str
+        self,
+        toks: list[tuple[str, object]],
+        flags: dict[str, bool],
+        os_name: str,
+        arch: str,
+        impls: dict[str, bool] | None = None,
     ):
         self.toks = toks
+        self.impls = impls
         self.flags = flags
         self.os_name = os_name
         self.arch = arch
@@ -277,6 +302,9 @@ class _Parser:
 
     def _call(self, kind: str, arg: str) -> bool:
         if kind == "impl":
+            if self.impls is not None:
+                _impl(arg)  # still validates the argument
+                return self.impls[arg]
             return _impl(arg)
         arg = arg.lower()
         if kind == "flag":
@@ -288,14 +316,19 @@ class _Parser:
         return arg == self.arch
 
 
-def condition_oses(cond: str, flags: dict[str, bool]) -> frozenset[str]:
-    """OS names (linux/osx/windows) on which `cond` holds, for ghc on x86_64 and aarch64."""
+def condition_oses(
+    cond: str, flags: dict[str, bool], impls: dict[str, bool] | None = None
+) -> frozenset[str]:
+    """OS names (linux/osx/windows) on which `cond` holds, for ghc on x86_64 and aarch64.
+
+    `impls` maps each impl() argument to an assumed truth value instead of evaluating it.
+    """
     fl = {k.lower(): v for k, v in flags.items()}
     toks = _tokens(cond)
     result: set[str] = set()
     for os_name in OSES:
         try:
-            vals = {_Parser(toks, fl, os_name, arch).parse() for arch in ARCHES}
+            vals = {_Parser(toks, fl, os_name, arch, impls).parse() for arch in ARCHES}
         except RecursionError as exc:
             raise CondError("condition nested too deeply") from exc
         if len(vals) > 1:
@@ -309,13 +342,20 @@ _MAX_FREE_FLAGS = 10
 
 
 def condition_oses_any_flags(cond: str) -> frozenset[str]:
-    """OS names on which `cond` can hold for some value of each flag it mentions."""
-    names = sorted({str(a).lower() for k, a in _tokens(cond) if k == "flag"})
-    if len(names) > _MAX_FREE_FLAGS:
+    """OS names on which `cond` can hold for some value of each flag and impl() it mentions.
+
+    impl() terms are free: a patch may change them, so they never rule a condition out.
+    """
+    toks = _tokens(cond)
+    names = sorted({str(a).lower() for k, a in toks if k == "flag"})
+    impl_args = sorted({str(a) for k, a in toks if k == "impl"})
+    if len(names) + len(impl_args) > _MAX_FREE_FLAGS:
         raise CondError("too many flags to enumerate")
     result: set[str] = set()
-    for values in itertools.product((False, True), repeat=len(names)):
-        result |= condition_oses(cond, dict(zip(names, values, strict=True)))
+    for values in itertools.product((False, True), repeat=len(names) + len(impl_args)):
+        flags = dict(zip(names, values[: len(names)], strict=True))
+        impls = dict(zip(impl_args, values[len(names) :], strict=True))
+        result |= condition_oses(cond, flags, impls)
     return frozenset(result)
 
 
