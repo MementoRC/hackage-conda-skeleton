@@ -251,6 +251,67 @@ def test_brace_layout_sections_raise(stanza):
         parse_cabal(f"name: n\nversion: 1\n\n{stanza}\n")
 
 
+def test_braces_in_field_values_and_comments_are_fine():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base, n:{a,b}\n\n"
+        "executable tool -- {note}\n  -- {comment}\n  build-depends: base\n"
+    )
+    assert parse_cabal(text).name == "n"
+
+
+def test_braces_in_description_code_example_are_fine():
+    text = (
+        "name: n\nversion: 1\ndescription:\n  Example:\n  .\n  data Foo = Foo {\n"
+        "    x :: Int\n  }\n  .\n  done\n\nlibrary\n  build-depends: base\n"
+    )
+    assert parse_cabal(text).name == "n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  if flag(x) {\n    buildable: False\n  }",
+        "  if flag(x)\n    buildable: False\n  else {\n    buildable: True\n  }",
+        "  default: { True }",
+        "  {",
+    ],
+)
+def test_brace_anywhere_in_layout_raises(body):
+    with pytest.raises(ValueError, match="brace-delimited"):
+        parse_cabal(f"name: n\nversion: 1\n\nlibrary\n  build-depends: base\n{body}\n")
+
+
+def test_repeated_buildable_last_value_wins():
+    text = (
+        "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n\n"
+        "executable tool\n  build-depends: base, exe-dep\n  buildable: False\n  buildable: True\n"
+    )
+    assert "exe-dep" in _deps(parse_cabal(text))
+    text = text.replace(
+        "buildable: False\n  buildable: True", "buildable: True\n  buildable: False"
+    )
+    assert "exe-dep" not in _deps(parse_cabal(text))
+
+
+def test_repeated_buildable_in_conditional_branch_last_wins():
+    text = (
+        "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n\n"
+        "executable tool\n  build-depends: base, exe-dep\n  if !flag(exe)\n"
+        "    buildable: False\n    buildable: True\n"
+    )
+    assert "exe-dep" in _deps(parse_cabal(text))
+
+
+def test_quoted_paths_are_single_items():
+    text = (
+        'name: n\nversion: 1\n\nlibrary\n  build-depends: base\n  c-sources: "zlib source/a.c", b.c c.c\n'
+        '  hs-source-dirs: "my src"\n'
+    )
+    refs = [p for p, _ in parse_cabal(text).source_refs]
+    assert refs == ["zlib source/a.c", "b.c", "c.c", "my src"]
+
+
 _PRUNE_TEXT = (
     "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
     "library\n  build-depends: base\n\n"

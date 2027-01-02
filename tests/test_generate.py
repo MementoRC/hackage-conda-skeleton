@@ -37,6 +37,25 @@ def _async():
     return render_package(info, "2.2.6", "c" * 64, 0, "", ov)
 
 
+def test_online_version_lookup_covers_deps_kept_by_patches():
+    from hackage_conda.generate import _parse_for_overrides, _resolve_dep_versions
+
+    text = (
+        "name: n\nversion: 1\n\nflag x\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n  if flag(x)\n    build-depends: extra-dep\n"
+    )
+
+    class Stub:
+        def latest_version(self, name):
+            return "9.9"
+
+    ov = {"patches": ["p.patch"]}
+    info = _parse_for_overrides(text, ov)
+    assert _resolve_dep_versions(info, ov, Stub()) == {"extra-dep": "9.9"}
+    info = _parse_for_overrides(text, {})
+    assert _resolve_dep_versions(info, {}, Stub()) == {}
+
+
 def _no_comments(text):
     return [ln for ln in text.splitlines() if not ln.strip().startswith("#")]
 

@@ -96,6 +96,16 @@ def hs_dependencies(
     return deps
 
 
+def select_deps(
+    info: CabalInfo, ov: dict, boot: set[str] | None, flag_vals: dict[str, bool]
+) -> list[Dep]:
+    """The haskell deps a recipe renders; shared by version lookup and rendering.
+
+    Patches may change the .cabal, so with patches every conditional dep is kept.
+    """
+    return hs_dependencies(info, ov, boot, None if ov.get("patches") else flag_vals)
+
+
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
 _FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_][A-Za-z0-9_-]*)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
@@ -326,7 +336,7 @@ def render_package(
 
     pinned = ov.get("dep_versions", {})
     patched = bool(ov.get("patches"))  # patches may change the .cabal: keep every conditional dep
-    kept = hs_dependencies(info, ov, boot, None if patched else flag_vals)
+    kept = select_deps(info, ov, boot, flag_vals)
     dropped = [d.name for d in hs_dependencies(info, ov, boot) if d not in kept]
     hs_deps = []
     todo_comments = []
@@ -334,6 +344,8 @@ def render_package(
         oses = dep_oses(d, flag_vals)
         if patched and oses == frozenset():
             oses = frozenset(OSES)
+        # selectors stay even when patched: emitting OS-specific deps everywhere would be
+        # unsolvable, so patches that change os() conditions need explicit overrides
         selector = ""
         if oses is None:
             todo_comments.append(
@@ -362,6 +374,8 @@ def render_package(
     # every flag is pinned in build.sh, so all resolved values are fixed
     fixed_flags = dict(flag_vals)
     vendored_libs, kept_libs = vendored_system_libs(info, c_libs, vendored, fixed_flags)
+    if patched:
+        vendored_libs = []  # patches may make the vendored dirs necessary: never rename them
     # dir names come from the tarball: quote them for the shell, end option parsing with `--`
     pre_build = [
         f"# vendored C {pkg} must not be used; rename so any accidental use fails\n"
@@ -483,7 +497,7 @@ def _parse_for_overrides(cabal_text: str, ov: dict) -> CabalInfo:
 def _resolve_dep_versions(info: CabalInfo, ov: dict, hackage: Hackage) -> dict[str, str]:
     out: dict[str, str] = {}
     flags = resolve_flags(info, ov, mapping.load_c_libs())
-    for d in hs_dependencies(info, ov, flags=flags):
+    for d in select_deps(info, ov, None, flags):
         if d.name in ov.get("dep_versions", {}):
             continue
         try:

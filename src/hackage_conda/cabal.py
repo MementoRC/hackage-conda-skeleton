@@ -105,6 +105,37 @@ _PATH_KEYS = frozenset(
 )
 
 
+_CONTROL_RE = re.compile(r"^(?:if|elif|else)\b", re.IGNORECASE)
+
+
+def _check_no_braces(text: str) -> None:
+    """Reject brace-delimited layout; braces inside field values (continuation lines) are fine."""
+    field_indent: int | None = None  # indent of the key line of the field being read
+    for raw in text.expandtabs(8).splitlines():
+        s = _predicate(raw)
+        if not s:
+            continue
+        ind = _indent(raw)
+        if field_indent is not None and ind > field_indent:
+            continue  # continuation of a field value (e.g. description code examples)
+        m = _FIELD_RE.match(s)
+        field_indent = ind if m else None
+        braced = (
+            s in ("{", "}")
+            or s.startswith("}")
+            or (m is None and s.endswith("{"))
+            or (m is not None and m.group(2).startswith("{"))
+            or (m is None and bool(_CONTROL_RE.match(s)) and ("{" in s or "}" in s))
+        )
+        if braced:
+            raise ValueError(f"brace-delimited cabal sections are not supported: {s[:60]!r}")
+
+
+def _paths(value: str) -> list[str]:
+    """Cabal path list: `"quoted path"` is one item, otherwise commas/whitespace separate."""
+    return [q or p for q, p in re.findall(r'"([^"]*)"|([^,\s"]+)', value) if q or p]
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
@@ -117,7 +148,7 @@ def _blocks(text: str) -> list[tuple[str, list[str]]]:
         if not stripped or stripped.startswith("--"):
             continue
         if _indent(raw) == 0:
-            blocks.append((stripped, []))
+            blocks.append((_predicate(stripped), []))
         elif blocks:
             blocks[-1][1].append(raw)
     return blocks
@@ -296,8 +327,13 @@ def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
     impl() (version handling is deferred), os(), arch(), compound or unparsable conditions
     never drive pruning.
     """
+    # repeated `buildable:` in one stanza/branch: the last value wins
+    last: dict[tuple[str, ...], str] = {}
     for key, value, conds in entries:
-        if key != "buildable" or value.strip().lower() != "false":
+        if key == "buildable":
+            last[conds] = value.strip().lower()
+    for key, _value, conds in entries:
+        if key != "buildable" or last[conds] != "false":
             continue
         cond = _cond(conds)
         if cond is None:
@@ -353,6 +389,7 @@ def parse_cabal(
     foreign: list[list] = []
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
+    _check_no_braces(text)
     for header, body in _blocks(text):
         m = _FIELD_RE.match(header)
         if m:
@@ -463,9 +500,9 @@ def parse_cabal(
         elif key == "extra-libraries":
             libs.extend(x for x in re.split(r"[,\s]+", value) if x)
         elif key == "c-sources":
-            info.c_sources.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
+            info.c_sources.extend((x, _cond(conds)) for x in _paths(value))
         if key in _PATH_KEYS:
-            info.source_refs.extend((x, _cond(conds)) for x in re.split(r"[,\s]+", value) if x)
+            info.source_refs.extend((x, _cond(conds)) for x in _paths(value))
     # smoke-test imports: only the main library's modules (sublibraries may not be importable)
     for key, value, conds in entries:
         if key == "exposed-modules":

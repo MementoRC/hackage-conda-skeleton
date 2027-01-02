@@ -245,6 +245,15 @@ def test_vendored_dir_renamed_when_no_reference_remains():
     assert "kept" not in sh
 
 
+def test_patches_prevent_vendored_rename():
+    cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "")
+    info = parse_cabal(cabal, prune=False)
+    files = render_package(
+        info, "1", "a" * 64, 0, "", {"patches": ["p.patch"]}, vendored={"zlib": ["zlib/compat.c"]}
+    )
+    assert "zlib.unused" not in files["build.sh"]
+
+
 def test_no_vendored_means_no_rename():
     info = parse_cabal(ZLIB_NEW)
     sh = render_package(info, "0.7.1.1", "a" * 64, 0, "", {})["build.sh"]
