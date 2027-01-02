@@ -165,10 +165,51 @@ def _check_no_braces(text: str) -> None:
 def _paths(value: str) -> list[str]:
     """Cabal path list: `"quoted path"` is one item, otherwise commas/whitespace separate."""
     found = re.findall(r'"((?:[^"\\]|\\.)*)"|([^,\s"]+)', value, re.DOTALL)
-    return [_PATH_ESCAPE_RE.sub(r"\1", q) if q else p for q, p in found if q or p]
+    return [_decode_escapes(q) if q else p for q, p in found if q or p]
 
 
-_PATH_ESCAPE_RE = re.compile(r'\\(["\\])')
+_ASCII_MNEMONICS = [
+    *("NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR"),
+    *("SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB"),
+    *("ESC", "FS", "GS", "RS", "US", "SP"),
+]
+# SOH must be tried before SO (longest match), DEL is 127
+_MNEMONIC_CODES = {**{n: i for i, n in enumerate(_ASCII_MNEMONICS)}, "DEL": 127}
+_SINGLE_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "&": "",
+}
+_PATH_ESCAPE_RE = re.compile(
+    r"\\(?:(?P<num>[0-9]+|x[0-9A-Fa-f]+|o[0-7]+)"
+    r"|(?P<mn>" + "|".join(sorted(_MNEMONIC_CODES, key=len, reverse=True)) + r")"
+    r"|\^(?P<ctl>[@A-Z\[\\\]^_])"
+    r"|(?P<one>[abfnrtv\\\"'&]))"
+)
+
+
+def _decode_escape(m: re.Match[str]) -> str:
+    if (num := m.group("num")) is not None:
+        code = int(num[1:], 16) if num[0] == "x" else int(num[1:], 8) if num[0] == "o" else int(num)
+        return chr(code) if code <= 0x10FFFF else m.group(0)
+    if (mn := m.group("mn")) is not None:
+        return chr(_MNEMONIC_CODES[mn])
+    if (ctl := m.group("ctl")) is not None:
+        return chr(ord(ctl) - 64)
+    return _SINGLE_ESCAPES[m.group("one")]
+
+
+def _decode_escapes(s: str) -> str:
+    """Decode Haskell string escapes as Cabal's string parser does; unknown ones stay literal."""
+    return _PATH_ESCAPE_RE.sub(_decode_escape, s)
 
 
 def _indent(line: str) -> int:

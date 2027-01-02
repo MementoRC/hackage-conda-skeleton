@@ -134,6 +134,38 @@ def test_quoted_path_decodes_escapes():
     assert parse_cabal(text).license_files == ['LICENSE "COPY".txt', "a\\b", "plain"]
 
 
+def test_quoted_path_decodes_haskell_escapes():
+    text = (
+        "name: n\nversion: 1\n"
+        'license-file: "licenses/Vendor\\\'s License.txt", "a\\tb\\n", "\\65\\x42\\o103\\&1", '
+        '"x\\SOH\\DELy"\n\nlibrary\n  build-depends: base\n'
+    )
+    assert parse_cabal(text).license_files == [
+        "licenses/Vendor's License.txt",
+        "a\tb\n",
+        "ABC1",
+        "x\x01\x7fy",
+    ]
+
+
+def test_tool_alias_context_key_emitted_once():
+    text = (
+        "cabal-version: 3.0\nname: n\nversion: 1\n\nlibrary\n  build-depends: base\n"
+        "  if os(windows)\n    build-tools: cabal\n"
+        "  else\n    build-tool-depends: cabal-install:cabal\n"
+    )
+    ov = {"dep_versions": {"cabal-install": "3.12.1.0"}}
+    recipe = generate_offline(text, "1", ov)[1]["recipe.yaml"]
+    assert recipe.count("tool_cabal_version:") == 1
+    assert recipe.count("cabal ==${{ tool_cabal_version }}") == 2
+
+
+def test_dep_versions_pin_on_compiler_tool_raises():
+    text = "name: n\nversion: 1\n\nlibrary\n  build-depends: base\n  build-tools: g++\n"
+    with pytest.raises(ValueError, match="invalid"):
+        generate_offline(text, "1", {"dep_versions": {"g++": "13"}})
+
+
 def test_qualified_dep_on_same_name_is_external_from_3_4():
     text = _shadow("3.4").replace("base, foo\n", "base, foo:bar\n", 1)
     info = parse_cabal(text)

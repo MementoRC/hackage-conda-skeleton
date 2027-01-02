@@ -170,8 +170,15 @@ def build_tool_deps(
             selector = os_selector(oses)
         if key not in tools:
             todos.append(f"TODO: verify build tool {t.name} is packaged as {conda}")
-        # aliases of one conda package share its pin: resolve before dedup drops an entry
-        pin = pinned.get(key) or pinned.get(conda.lower()) or ""
+        if conda.startswith("${{"):  # compiler-mapped: a version pin has nothing to attach to
+            if key in pinned:
+                raise ValueError(
+                    f"dep_versions pin for build tool {t.name} is invalid: it maps to {conda}"
+                )
+            pin = ""
+        else:
+            # aliases of one conda package share its pin: resolve before dedup drops an entry
+            pin = pinned.get(key) or pinned.get(conda.lower()) or ""
         if pin and pins.setdefault(conda, pin) != pin:
             raise ValueError(
                 f"conflicting dep_versions pins for build tool {conda}: {pins[conda]} vs {pin}"
@@ -549,6 +556,7 @@ def render_package(
         "skip_non_unix": bool(ov.get("skip_non_unix", False)),
         "hs_deps": hs_deps,
         "build_tools": build_tools,
+        "tool_versions": list({t["var"]: t for t in build_tools if t["version"]}.values()),
         "tool_todos": tool_todos,
         "c_deps": c_deps,
         "extra_host": ov.get("extra_host", []),
