@@ -60,8 +60,11 @@ Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 
 - C dependency mapping (conda package names, pkgconf vs extra-lib).
 - Cabal flags: resolved from cabal defaults, then pkg-config on / `bundled-c-*`
-  off when a C lib is mapped, then `flags:`. Every manual flag is pinned with
-  `-f` in build.sh (a `flags:` override replaces the generated list).
+  off when a C lib is mapped, then `flags:`. Every declared flag (automatic
+  and manual) is pinned with `-f` in build.sh to its resolved value (override
+  over default); a `flags:` override replaces the generated list. Automatic
+  flags with a definite value are pruned like manual ones; packages with
+  override patches are not pruned.
 - Bundled code and its licenses (`license_file`, e.g. hashable's xxHash;
   flagged by a TODO in `about`), and vendored copies of a mapped C lib, which
   are renamed in build.sh (zlib's `cbits`).
