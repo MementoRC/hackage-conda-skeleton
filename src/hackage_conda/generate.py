@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from . import mapping
 from .cabal import CabalInfo, Dep, is_c_lib_flag, parse_cabal
-from .conditions import OSES, CondError, condition_oses, os_selector
+from .conditions import OSES, CondError, condition_oses, condition_oses_any_flags, os_selector
 from .hackage import Hackage
 
 GHC_VERSION = "9.10.3"
@@ -101,9 +101,21 @@ def select_deps(
 ) -> list[Dep]:
     """The haskell deps a recipe renders; shared by version lookup and rendering.
 
-    Patches may change the .cabal, so with patches every conditional dep is kept.
+    Patches may change flag defaults and flag conditions, so with patches flags count as unknown:
+    a dep is left out only if its condition is false on every platform for every flag value.
     """
-    return hs_dependencies(info, ov, boot, None if ov.get("patches") else flag_vals)
+    if not ov.get("patches"):
+        return hs_dependencies(info, ov, boot, flag_vals)
+    return [d for d in hs_dependencies(info, ov, boot) if _possible_anywhere(d)]
+
+
+def _possible_anywhere(dep: Dep) -> bool:
+    if dep.condition is None:
+        return True
+    try:
+        return condition_oses_any_flags(dep.condition) != frozenset()
+    except CondError:
+        return True
 
 
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
@@ -363,7 +375,8 @@ def render_package(
             }
         )
     dropped_comment = (
-        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms with the resolved flags"
+        f"conditional dep {', '.join(dropped)} dropped: condition false on all platforms "
+        + ("for any flag values" if patched else "with the resolved flags")
         if dropped
         else ""
     )

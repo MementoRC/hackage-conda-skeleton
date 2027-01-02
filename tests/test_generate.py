@@ -56,6 +56,32 @@ def test_online_version_lookup_covers_deps_kept_by_patches():
     assert _resolve_dep_versions(info, {}, Stub()) == {}
 
 
+def test_patches_still_drop_deps_impossible_on_every_target():
+    from hackage_conda.generate import select_deps
+
+    text = (
+        "name: n\nversion: 1\n\nflag x\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n"
+        "  if os(freebsd)\n    build-depends: bsd-only\n"
+        "  if flag(x) && os(freebsd)\n    build-depends: bsd-flag\n"
+        "  if flag(x)\n    build-depends: flag-dep\n"
+        "  if os(windows)\n    build-depends: win-dep\n"
+    )
+    ov = {"patches": ["p.patch"]}
+    info = _parse_for_overrides_text(text, ov)
+    names = {d.name for d in select_deps(info, ov, {"base"}, resolve_flags(info, ov, {}))}
+    assert names == {"flag-dep", "win-dep"}
+    files = render_package(info, "1", "a" * 64, 0, "", ov, boot={"base"}, c_libs={})
+    assert "haskell-bsd-only" not in files["recipe.yaml"]
+    assert "haskell-win-dep" in files["recipe.yaml"]
+
+
+def _parse_for_overrides_text(text, ov):
+    from hackage_conda.generate import _parse_for_overrides
+
+    return _parse_for_overrides(text, ov)
+
+
 def _no_comments(text):
     return [ln for ln in text.splitlines() if not ln.strip().startswith("#")]
 

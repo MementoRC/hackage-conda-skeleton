@@ -12,6 +12,7 @@ capped at 50). Brace version sets are rejected, as in Cabal's condition parser.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 GHC_VERSION = (9, 10, 3)
@@ -285,6 +286,20 @@ def condition_oses(cond: str, flags: dict[str, bool]) -> frozenset[str]:
             raise CondError("condition differs by architecture")
         if vals == {True}:
             result.add(os_name)
+    return frozenset(result)
+
+
+_MAX_FREE_FLAGS = 10
+
+
+def condition_oses_any_flags(cond: str) -> frozenset[str]:
+    """OS names on which `cond` can hold for some value of each flag it mentions."""
+    names = sorted({str(a).lower() for k, a in _tokens(cond) if k == "flag"})
+    if len(names) > _MAX_FREE_FLAGS:
+        raise CondError("too many flags to enumerate")
+    result: set[str] = set()
+    for values in itertools.product((False, True), repeat=len(names)):
+        result |= condition_oses(cond, dict(zip(names, values, strict=True)))
     return frozenset(result)
 
 

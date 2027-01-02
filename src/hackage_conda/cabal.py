@@ -7,6 +7,7 @@ source-repository, and `if`/`else` nesting (recorded as condition strings).
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -106,19 +107,36 @@ _PATH_KEYS = frozenset(
 
 
 _CONTROL_RE = re.compile(r"^(?:if|elif|else)\b", re.IGNORECASE)
+_INDENT_CHARS = " \u00a0"
+_QUOTED_RE = re.compile(r'"[^"]*"')
+_uids = itertools.count()
+
+
+class _Conds(tuple):
+    """Nested conditions of an entry; `block` identifies the stanza/branch instances it sits in."""
+
+    block: tuple[int, ...] = ()
+
+    def __new__(cls, conds: tuple[str, ...] = (), block: tuple[int, ...] = ()) -> _Conds:
+        obj = super().__new__(cls, conds)
+        obj.block = block
+        return obj
 
 
 def _check_no_braces(text: str) -> None:
     """Reject brace-delimited layout; braces inside field values (continuation lines) are fine."""
     field_indent: int | None = None  # indent of the key line of the field being read
     for raw in text.expandtabs(8).splitlines():
-        s = _predicate(raw)
-        if not s:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("--"):
             continue
         ind = _indent(raw)
         if field_indent is not None and ind > field_indent:
             continue  # continuation of a field value (e.g. description code examples)
-        m = _FIELD_RE.match(s)
+        m = _FIELD_RE.match(stripped)
+        s = stripped if m else _QUOTED_RE.sub('""', _predicate(stripped))
+        if not s:
+            continue
         field_indent = ind if m else None
         braced = (
             s in ("{", "}")
@@ -137,7 +155,8 @@ def _paths(value: str) -> list[str]:
 
 
 def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
+    """Leading indentation as the Cabal lexer counts it: spaces and non-breaking spaces."""
+    return len(line) - len(line.lstrip(_INDENT_CHARS))
 
 
 def _blocks(text: str) -> list[tuple[str, list[str]]]:
@@ -148,7 +167,8 @@ def _blocks(text: str) -> list[tuple[str, list[str]]]:
         if not stripped or stripped.startswith("--"):
             continue
         if _indent(raw) == 0:
-            blocks.append((_predicate(stripped), []))
+            # `--` is literal in field values; only section headers take trailing comments
+            blocks.append((stripped if _FIELD_RE.match(stripped) else _predicate(stripped), []))
         elif blocks:
             blocks[-1][1].append(raw)
     return blocks
@@ -157,7 +177,7 @@ def _blocks(text: str) -> list[tuple[str, list[str]]]:
 def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
     """Fields of a stanza body as (key, value, conditions)."""
     out: list[tuple[str, str, tuple[str, ...]]] = []
-    stack: list[tuple[int, str]] = []
+    stack: list[tuple[int, str, int]] = []
     chains: dict[int, list[str]] = {}  # indent -> predicates of the open if/elif chain
     cur: list = []  # [key, indent, parts, conds] or empty
 
@@ -181,23 +201,24 @@ def _entries(body: list[str]) -> list[tuple[str, str, tuple[str, ...]]]:
         if m:
             pred = _predicate(m.group(1))
             chains[ind] = [pred]
-            stack.append((ind, pred))
+            stack.append((ind, pred, next(_uids)))
             continue
         m = _ELIF_RE.match(s)
         if m:
             pred = _predicate(m.group(1))
             prior = chains.get(ind, ["?"])
             chains[ind] = [*prior, pred]
-            stack.append((ind, f"({pred}) && {_negate(prior)}"))
+            stack.append((ind, f"({pred}) && {_negate(prior)}", next(_uids)))
             continue
         if _ELSE_RE.match(s):
-            stack.append((ind, _negate(chains.pop(ind, ["?"]))))
+            stack.append((ind, _negate(chains.pop(ind, ["?"])), next(_uids)))
             continue
         chains.pop(ind, None)
         m = _FIELD_RE.match(s)
         if m:
             parts = [m.group(2)] if m.group(2) else []
-            cur.extend([m.group(1).lower(), ind, parts, tuple(c for _, c in stack)])
+            conds = _Conds(tuple(c for _, c, _ in stack), tuple(u for _, _, u in stack))
+            cur.extend([m.group(1).lower(), ind, parts, conds])
     flush()
     return out
 
@@ -209,8 +230,9 @@ def _expand(entries, commons, _seen: tuple[str, ...] = ()):
             for n in re.split(r"[,\s]+", e[1]):
                 if n in _seen:
                     continue  # import cycle
+                uid = next(_uids)  # each import is its own block, apart from the importer's
                 out.extend(
-                    (k, v, e[2] + c)
+                    (k, v, _Conds(e[2] + c, (*e[2].block, uid, *c.block)))
                     for k, v, c in _expand(commons.get(n, []), commons, (*_seen, n))
                 )
         else:
@@ -327,13 +349,15 @@ def _prune_flags(entries, manual: dict[str, bool]) -> frozenset[str] | None:
     impl() (version handling is deferred), os(), arch(), compound or unparsable conditions
     never drive pruning.
     """
-    # repeated `buildable:` in one stanza/branch: the last value wins
-    last: dict[tuple[str, ...], str] = {}
+    # repeated `buildable:` in one stanza/branch: the last value wins. Separate blocks (distinct
+    # `if` blocks, imported common stanzas) combine with AND, as Cabal does, so each block's
+    # last value stands on its own.
+    last: dict[tuple[int, ...], str] = {}
     for key, value, conds in entries:
         if key == "buildable":
-            last[conds] = value.strip().lower()
+            last[conds.block] = value.strip().lower()
     for key, _value, conds in entries:
-        if key != "buildable" or last[conds] != "false":
+        if key != "buildable" or last[conds.block] != "false":
             continue
         cond = _cond(conds)
         if cond is None:
@@ -398,7 +422,8 @@ def parse_cabal(
                 parts = [m.group(2)] if m.group(2) else []
                 fields[key] = parts + [line.strip() for line in body]
             continue
-        if "{" in header or "}" in header:
+        unquoted = _QUOTED_RE.sub('""', header)
+        if "{" in unquoted or "}" in unquoted:
             raise ValueError(f"brace-delimited cabal sections are not supported: {header[:60]!r}")
         words = header.split()
         kind = words[0].lower()
@@ -449,6 +474,13 @@ def parse_cabal(
     files = fields.get("license-file", []) + fields.get("license-files", [])
     info.license_files = _unique([f for f in re.split(r"[,\s]+", " ".join(files)) if f])
     info.homepage = one("homepage")
+    # package-level files that may live under a vendored dir (extra-source-files and
+    # extra-doc-files are sdist-only, so they do not count)
+    data_dir = "/".join(_paths(" ".join(fields.get("data-dir", []))))
+    data_dir = data_dir.removeprefix("./").strip("/") if data_dir != "." else ""
+    for p in _paths("\n".join(fields.get("data-files", []))):
+        info.source_refs.append((f"{data_dir}/{p}" if data_dir else p, None))
+    info.source_refs.extend((p, None) for p in info.license_files)
 
     # Every flag is pinned in build.sh, so each has a definite value for pruning (override, else default).
     # Flags the system-C-lib rule may flip (decided at render time) are not definite without an override.

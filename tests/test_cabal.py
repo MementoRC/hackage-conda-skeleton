@@ -303,6 +303,66 @@ def test_repeated_buildable_in_conditional_branch_last_wins():
     assert "exe-dep" in _deps(parse_cabal(text))
 
 
+def test_separate_branches_combine_buildable_with_and():
+    text = (
+        "name: n\nversion: 1\n\nflag exe\n  default: False\n  manual: True\n\n"
+        "library\n  build-depends: base\n\n"
+        "executable tool\n  build-depends: base, exe-dep\n"
+        "  if !flag(exe)\n    buildable: False\n  if !flag(exe)\n    buildable: True\n"
+    )
+    assert "exe-dep" not in _deps(parse_cabal(text))
+
+
+def test_common_stanza_buildable_combines_with_executable_buildable():
+    text = (
+        "name: n\nversion: 1\n\ncommon off\n  buildable: False\n\n"
+        "library\n  build-depends: base\n\n"
+        "executable tool\n  import: off\n  build-depends: base, exe-dep\n  buildable: True\n"
+    )
+    assert "exe-dep" not in _deps(parse_cabal(text))
+
+
+def test_brace_in_quoted_section_argument_is_fine():
+    text = 'name: n\nversion: 1\n\ncommon "example{opts}"\n  ghc-options: -Wall\n\nlibrary\n  build-depends: base\n'
+    assert parse_cabal(text).name == "n"
+    text = text.replace('"example{opts}"', '"tool}"').replace("common", "executable")
+    assert parse_cabal(text).name == "n"
+
+
+def test_nbsp_indented_description_continuation():
+    nb = "\u00a0\u00a0"
+    text = (
+        f"name: n\nversion: 1\ndescription:\n{nb}Example:\n{nb}data Foo = Foo {{\n{nb}{nb}x :: Int\n"
+        f"{nb}}}\n{nb}done\nhomepage: http://x\n\nlibrary\n  build-depends: base\n"
+    )
+    info = parse_cabal(text)
+    assert info.description == "Example: data Foo = Foo { x :: Int } done"
+    assert info.homepage == "http://x"
+
+
+def test_double_dash_in_top_level_field_values_is_literal():
+    text = (
+        "name: n\nversion: 1\nlicense-file: LICENSE)--NOTICE\nsynopsis: a --b\n\n"
+        "library\n  build-depends: base\n"
+    )
+    info = parse_cabal(text)
+    assert info.license_files == ["LICENSE)--NOTICE"]
+    assert info.synopsis == "a --b"
+
+
+def test_data_files_and_license_files_are_source_refs_but_not_extra_source_files():
+    text = (
+        "name: n\nversion: 1\nlicense-file: lic/LICENSE\ndata-dir: share\n"
+        "data-files: a.txt, docs/*.html\nextra-source-files: src/x.h\nextra-doc-files: doc/R.md\n\n"
+        "library\n  build-depends: base\n"
+    )
+    refs = [p for p, _ in parse_cabal(text).source_refs]
+    assert "share/a.txt" in refs
+    assert "share/docs/*.html" in refs
+    assert "lic/LICENSE" in refs
+    assert not any(r.startswith(("src/", "doc/")) for r in refs)
+
+
 def test_quoted_paths_are_single_items():
     text = (
         'name: n\nversion: 1\n\nlibrary\n  build-depends: base\n  c-sources: "zlib source/a.c", b.c c.c\n'

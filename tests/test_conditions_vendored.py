@@ -228,6 +228,30 @@ def test_vendored_dir_in_extra_source_files_only_is_renamed():
     assert "mv -- zlib zlib.unused\n" in _render(cabal, {"zlib": ["zlib/a.h"]})
 
 
+@pytest.mark.parametrize(
+    "top",
+    [
+        "data-files: zlib/*.txt",
+        "data-dir: zlib\ndata-files: a.txt",
+        "license-file: zlib/LICENSE",
+    ],
+)
+def test_vendored_dir_kept_when_package_level_files_live_under_it(top):
+    cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "").replace(
+        "library", f"{top}\n\nlibrary", 1
+    )
+    sh = _render(cabal, {"zlib": ["zlib/compat.c"]})
+    assert "zlib.unused" not in sh
+    assert "kept" in sh
+
+
+def test_vendored_dir_in_extra_doc_files_only_is_renamed():
+    cabal = ZLIB_EXE_ONLY.replace("  c-sources: zlib/compat.c\n  include-dirs: zlib\n", "").replace(
+        "library", "extra-doc-files: zlib/README\n\nlibrary", 1
+    )
+    assert "mv -- zlib zlib.unused\n" in _render(cabal, {"zlib": ["zlib/a.h"]})
+
+
 @pytest.mark.parametrize("field", ["hs-source-dirs", "js-sources", "extra-lib-dirs"])
 def test_vendored_dir_kept_when_referenced_by_source_location_field(field):
     cabal = ZLIB_EXE_ONLY.replace(
