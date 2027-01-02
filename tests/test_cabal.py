@@ -181,8 +181,10 @@ def test_sublibrary_brace_group_marks_all_used():
 
 
 def test_external_qualified_dep_is_not_taken_for_local_sublibrary():
+    # from cabal-version 3.4 a bare package name never refers to an internal sublibrary
     text = (
-        "name: n\nversion: 1\n\nlibrary\n  build-depends: base, other:lib, other:{x, y}\n\n"
+        "cabal-version: 3.4\nname: n\nversion: 1\n\n"
+        "library\n  build-depends: base, other:lib, other:{x, y}\n\n"
         "library other\n  build-depends: dep-o\n"
     )
     info = parse_cabal(text)

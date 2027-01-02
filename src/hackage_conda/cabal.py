@@ -98,6 +98,8 @@ class CabalInfo:
     sublibraries: list[Sublibrary] = field(default_factory=list)
     # flag values that pruned a component at parse time
     pruned_flags: dict[str, bool] = field(default_factory=dict)
+    # True when parsing dropped components or left sublibraries unused (so deps are missing)
+    pruned: bool = False
 
 
 _PATH_KEYS = frozenset(
@@ -289,14 +291,22 @@ def _cond(conds: tuple[str, ...]) -> str | None:
 
 
 _CABAL_VERSION_RE = re.compile(r"\d+(?:\.\d+)*")
+_CABAL_LOWER_RE = re.compile(r"(?:\^>=|>=|==|>)\s*(\d+(?:\.\d+)*)")
 # From cabal-version 3.4 a bare `build-depends: foo` always names the external package
 _BARE_EXTERNAL_FROM = (3, 4)
 
 
 def _cabal_version(value: str) -> tuple[int, ...]:
-    """First version number of the cabal-version field; () (pre-3.4 rules) when absent."""
-    m = _CABAL_VERSION_RE.search(value)
-    return tuple(int(x) for x in m.group(0).split(".")) if m else ()
+    """Spec version of the cabal-version field.
+
+    A bare version is itself; a legacy range (`>=1.10`, `<3.4 && >=2.0`) is its highest lower
+    bound (`>=`, `==`, `^>=`, `>`). () when absent or without a lower bound (pre-3.4 rules).
+    """
+    text = value.strip()
+    if _CABAL_VERSION_RE.fullmatch(text):
+        return tuple(int(x) for x in text.split("."))
+    bounds = [tuple(int(x) for x in b.split(".")) for b in _CABAL_LOWER_RE.findall(text)]
+    return max(bounds) if bounds else ()
 
 
 def _add_dep(found: dict[str, Dep], name: str, constraint: str, cond: str | None) -> None:
@@ -323,30 +333,37 @@ def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[De
             if not m or m.group(1) == self_name:
                 continue
             name = m.group(1)
-            if m.group(2) is None and name in local:
+            # a shadowing internal name wins over the package, qualified (`foo:bar`) or not
+            if name in local:
                 continue
             _add_dep(found, name, m.group(3).strip(), _cond(conds))
     return list(found.values())
+
+
+# Cabal's legacy exe name: alphanumerics, `_` and `+`, joined by single hyphens; may be quoted
+_TOOL_NAME = r"[A-Za-z0-9_+]+(?:-[A-Za-z0-9_+]+)*"
+_TOOL_RE = re.compile(rf'^"?({_TOOL_NAME})(?::({_TOOL_NAME}))?"?\s*(.*)$', re.DOTALL)
 
 
 def _parse_tools(entries, self_name: str, local_exes: Collection[str] = ()) -> list[Dep]:
     """Build tools from `build-tool-depends` (`pkg:exe range`) and legacy `build-tools`.
 
     A tool of this package itself (`self:exe`, or a bare name of one of its executables) is
-    skipped. Dep.name is the tool's package (legacy bare names are the tool name).
+    skipped; a bare name equal to the package name is kept unless such an executable exists.
+    Dep.name is the tool's package (legacy bare names are the tool name).
     """
     found: dict[str, Dep] = {}
     for key, value, conds in entries:
         if key not in ("build-tool-depends", "build-tools"):
             continue
         for item in _split_commas(value):
-            m = _DEP_RE.match(item)
-            if not m or m.group(1) == self_name:
+            m = _TOOL_RE.match(item)
+            if not m:
                 continue
-            name = m.group(1)
-            if m.group(2) is None and name in local_exes:
+            name, exe = m.group(1), m.group(2)
+            if name == self_name if exe is not None else name in local_exes:
                 continue
-            _add_dep(found, name, m.group(3).strip(), _cond(conds))
+            _add_dep(found, name, m.group(3).strip().strip('"').strip(), _cond(conds))
     return list(found.values())
 
 
@@ -368,10 +385,9 @@ def _sublib_refs(
             if not m:
                 continue
             pkg, qual = m.group(1), m.group(2)
-            if qual is None:
-                if pkg in bare:
-                    refs.add(pkg)
-            elif pkg == self_name:
+            if pkg in bare:  # the internal name shadows the package, even as `pkg:lib`
+                refs.add(pkg)
+            elif qual is not None and pkg == self_name:
                 names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
                 refs.update(n.strip() for n in names if n.strip() in known)
     return refs
@@ -813,6 +829,7 @@ def parse_cabal(
     # executables and foreign libraries are built too, so their deps and native metadata count
     info.deps = _parse_deps(roots + used_entries, info.name, bare_local)
     info.build_tools = _parse_tools(roots + used_entries, info.name, exe_names)
+    info.pruned = prune and (bool(info.pruned_flags) or any(not s.used for s in info.sublibraries))
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []

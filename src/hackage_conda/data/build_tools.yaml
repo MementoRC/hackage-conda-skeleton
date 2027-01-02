@@ -4,3 +4,5 @@
 alex: alex
 happy: happy
 hsc2hs: null
+# `cabal-install:cabal` is an executable package, not a haskell-* library
+cabal-install: cabal

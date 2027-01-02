@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 import shlex
 import textwrap
@@ -138,7 +139,7 @@ def build_tool_deps(
     """
     tools = mapping.load_build_tools() if tools is None else tools
     patched = bool(ov.get("patches"))
-    drop = {d.lower() for d in ov.get("drop_deps", [])}
+    drop = {d.lower() for d in ov.get("drop_tools", [])}
     out: list[dict[str, str]] = []
     todos: list[str] = []
     seen: set[tuple[str, str]] = set()
@@ -243,22 +244,33 @@ def shell_flag_args(assignments: list[tuple[str, bool]]) -> list[str]:
     return [f"-f {shlex.quote(n)}" if on else f"-f-{shlex.quote(n)}" for n, on in assignments]
 
 
+def _ref_parts(path: str) -> list[str]:
+    """Case-folded components of a normalised relative path; [] for empty or `.`."""
+    p = path.strip("\"'").replace("\\", "/")
+    if not p:
+        return []
+    p = posixpath.normpath(p)
+    return [] if p == "." else p.casefold().split("/")
+
+
 def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> bool:
     """True if an active component may still use a path under vendored dir `d`.
 
     Over-keeping is safe: only a reference whose condition is false on every platform with the
-    resolved flags is ignored; unevaluable conditions count as references. The first path
-    component is compared literally (no regex or glob interpretation) and case-folded, since
-    osx and non-unix filesystems are case-insensitive. A glob-looking first component may
-    match any directory, so it counts as a reference.
+    resolved flags is ignored; unevaluable conditions count as references. References and `d`
+    are normalised (`./`, `//`, `..` and backslashes) and `d` must be a path prefix on
+    component boundaries. Components are compared literally (no regex or glob interpretation)
+    and case-folded, since osx and non-unix filesystems are case-insensitive. A glob-looking
+    component may match any directory name, so it counts as a reference.
     """
-    folded = d.casefold()
+    dparts = _ref_parts(d)
+    if not dparts:
+        return False
     for path, cond in info.source_refs:
-        p = path.strip("\"'")
-        while p.startswith("./"):
-            p = p[2:]
-        first = p.split("/", 1)[0].casefold()
-        if not first or not (first == folded or any(c in first for c in "*?[{")):
+        parts = _ref_parts(path)
+        if len(parts) < len(dparts) or not all(
+            a == b or any(c in a for c in "*?[{") for a, b in zip(parts, dparts, strict=False)
+        ):
             continue
         if cond is not None:
             try:
@@ -381,6 +393,11 @@ def render_package(
     dep_versions = dep_versions or {}
     vendored = vendored or {}
     flag_vals = resolve_flags(info, ov, c_libs)
+    if ov.get("patches") and info.pruned:
+        raise ValueError(
+            "patches are present but the cabal info was parsed with pruning, so unused "
+            "components lack their deps; parse with prune=False (see generate_offline)"
+        )
     # Pruning happened in parse_cabal with the overrides it was given. Rendering with a
     # different effective value (override, or the C-lib rule) for a flag that pruned a
     # component would silently lack that component's deps, so refuse instead of re-parsing.

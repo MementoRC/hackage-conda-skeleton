@@ -52,7 +52,7 @@ What it does:
 Optional YAML, one per package. Keys: `flags`, `flags_comment`, `extra_host`,
 `extra_run`, `pkgconf`, `patches`, `license`, `license_file`, `summary`,
 `description`, `homepage`, `repository`, `maintainers`, `skip_non_unix`,
-`pre_build`, `dep_versions`, `drop_deps`, and
+`pre_build`, `dep_versions`, `drop_deps` (library deps only), `drop_tools` (build tools only), and
 `test: {main_hs, expected_output, packages, check_body}`. See
 `tests/fixtures/*.overrides.yaml` for examples (hashable, zlib).
 
