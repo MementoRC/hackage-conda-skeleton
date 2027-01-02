@@ -146,10 +146,13 @@ def test_automatic_flag_impossible_on_boot_libs_is_flipped_and_pinned():
 
 
 def test_flipped_flag_prunes_with_flipped_value():
-    body = "  if flag(new)\n    build-depends: base >= 5\n    buildable: False\n"
-    text = _boot_cabal(body=body) + "\nexecutable tool\n  build-depends: base, exe-dep\n"
+    text = (
+        _boot_cabal()
+        + "\nexecutable tool\n  build-depends: base, exe-dep\n  if !flag(new)\n    buildable: False\n"
+    )
     info = parse_cabal(text)
     assert [(f.name, f.default) for f in info.flags] == [("new", False), ("other", True)]
+    assert info.pruned_flags == {"new": False}
 
 
 def test_manual_flag_is_never_flipped():
@@ -244,6 +247,61 @@ def test_version_in_range_handles_trailing_zero_versions():
     assert version_in_range("^>= {4.19, 4.20}", base, allow_sets=True)
     with pytest.raises(CondError):
         version_in_range("== {4.19, 4.20.2.0}", base)
+
+
+def test_boot_violation_in_component_unbuildable_under_c_lib_rule_is_ignored():
+    text = (
+        _boot_cabal(body="  pkgconfig-depends: libz\n").replace(
+            "flag other", "flag pkg-config\n  default: False\n\nflag other"
+        )
+        + "\nexecutable tool\n  build-depends: base\n  if flag(pkg-config)\n    buildable: False\n"
+        "  if flag(new)\n    build-depends: base >= 5\n"
+    )
+    info = parse_cabal(text, c_libs={"libz": "zlib"})
+    assert {f.name: f.default for f in info.flags}["new"] is True
+
+
+def test_boot_violation_in_component_buildable_under_c_lib_rule_still_flips():
+    text = (
+        _boot_cabal(body="  pkgconfig-depends: libz\n").replace(
+            "flag other", "flag pkg-config\n  default: False\n\nflag other"
+        )
+        + "\nexecutable tool\n  build-depends: base\n  if !flag(pkg-config)\n    buildable: False\n"
+        "  if flag(new)\n    build-depends: base >= 5\n"
+    )
+    info = parse_cabal(text, c_libs={"libz": "zlib"})
+    assert {f.name: f.default for f in info.flags}["new"] is False
+
+
+def test_flip_vetoed_when_alternate_violates_on_any_os():
+    body = (
+        "  if flag(new)\n    build-depends: base >= 5\n"
+        "  if !flag(new) && os(windows)\n    build-depends: base < 4\n"
+    )
+    with pytest.warns(UserWarning, match="new"):
+        info = parse_cabal(_boot_cabal(body=body))
+    assert {f.name: f.default for f in info.flags}["new"] is True
+
+
+def test_patched_os_selector_any_arch_and_flags():
+    from hackage_conda.conditions import condition_oses_any_flags
+
+    cond = "os(linux) && (!flag(opt) || arch(aarch64))"
+    assert condition_oses_any_flags(cond) == frozenset({"linux"})
+    text = (
+        "name: n\nversion: 1\n\nflag opt\n  default: True\n\n"
+        f"library\n  build-depends: base\n  if {cond}\n    build-depends: lin-dep\n"
+        "  if arch(aarch64) || !arch(aarch64)\n    build-depends: all-dep\n"
+    )
+    info = parse_cabal(text)
+    out = render_package(
+        info, "1", "s", None, "r", {"patches": ["p.patch"]}, boot={"base"}, c_libs={}
+    )["recipe.yaml"]
+    assert "TODO: conditional dep" not in out
+    lines = out.splitlines()
+    assert any(ln.strip() == "- if: linux" for ln in lines)
+    assert not any(ln.strip().startswith("- if:") and "all" in ln for ln in lines)
+    assert sum(ln.strip() == "- if: linux" for ln in lines) <= 2  # lin-dep only (build/run)
 
 
 def test_override_still_prunes_and_contradiction_raises():

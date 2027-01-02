@@ -448,12 +448,15 @@ def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
     return _Settled(vals, live_subs, live_others, used, pruned)
 
 
-def _boot_violations(parts: _Parts, base: dict[str, bool]) -> set[tuple[str, str, str]]:
+def _boot_violations(
+    parts: _Parts, base: dict[str, bool], anywhere: bool = False
+) -> set[tuple[str, str, str]]:
     """Boot-library bounds the package cannot meet under flag values `base`.
 
     Entries are (component name, dependency, condition). Only a build-depends on a boot library
-    whose range excludes the boot version, active on every OS, in the main library or a used
-    component counts. Unknown packages and unevaluable conditions never count.
+    whose range excludes the boot version, active on every OS (on any OS with `anywhere`), in a
+    buildable main library or used component counts. Unknown packages and unevaluable
+    conditions never count.
     """
     s = _settle(parts, base)
     vals, live_subs, live_others, used = s.vals, s.live_subs, s.live_others, s.used
@@ -461,8 +464,11 @@ def _boot_violations(parts: _Parts, base: dict[str, bool]) -> set[tuple[str, str
     comps = [("library", library)]
     comps += [(k, e) for k, e in sorted(live_others.items())]
     comps += [(f"sublibrary {n}", live_subs.get(n, [])) for n in sorted(used)]
+    active = _active_anywhere if anywhere else _active_everywhere
     out: set[tuple[str, str, str]] = set()
     for label, entries in comps:
+        if parts.prune and _prune_flags(entries, vals) is not None:
+            continue  # not buildable under this assignment
         for key, value, conds in entries:
             if key != "build-depends":
                 continue
@@ -470,7 +476,7 @@ def _boot_violations(parts: _Parts, base: dict[str, bool]) -> set[tuple[str, str
                 m = _DEP_RE.match(item)
                 if not m or m.group(2) is not None or m.group(1).lower() not in BOOT_VERSIONS:
                     continue
-                if not _active_everywhere(conds, vals):
+                if not active(conds, vals):
                     continue
                 try:
                     ok = version_in_range(
@@ -510,7 +516,8 @@ def _flip_boot_impossible_flags(info: CabalInfo, overrides: dict[str, bool], par
         flipped = _boot_violations(parts, {**vals, f.name: not vals[f.name]})
         if flipped == as_is:
             continue  # the flag is not involved in the violations
-        if flipped:
+        # trigger needs a violation on every OS; the veto needs one on any OS
+        if flipped or _boot_violations(parts, {**vals, f.name: not vals[f.name]}, anywhere=True):
             ghc = ".".join(map(str, GHC_VERSION))
             warnings.warn(
                 f"automatic flag {f.name}: flipping it does not make the package build "
@@ -528,6 +535,16 @@ def _active_everywhere(conds: tuple[str, ...], vals: dict[str, bool]) -> bool:
         return True
     try:
         return condition_oses(cond, vals) == frozenset(OSES)
+    except CondError:
+        return False
+
+
+def _active_anywhere(conds: tuple[str, ...], vals: dict[str, bool]) -> bool:
+    cond = _cond(conds)
+    if cond is None:
+        return True
+    try:
+        return bool(condition_oses(cond, vals))
     except CondError:
         return False
 

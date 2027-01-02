@@ -319,11 +319,16 @@ class _Parser:
 
 
 def condition_oses(
-    cond: str, flags: dict[str, bool], impls: dict[str, bool] | None = None
+    cond: str,
+    flags: dict[str, bool],
+    impls: dict[str, bool] | None = None,
+    any_arch: bool = False,
 ) -> frozenset[str]:
     """OS names (linux/osx/windows) on which `cond` holds, for ghc on x86_64 and aarch64.
 
     `impls` maps each impl() argument to an assumed truth value instead of evaluating it.
+    With `any_arch` an OS counts if the condition holds on some architecture, instead of
+    raising when the architectures disagree.
     """
     fl = {k.lower(): v for k, v in flags.items()}
     toks = _tokens(cond)
@@ -333,9 +338,9 @@ def condition_oses(
             vals = {_Parser(toks, fl, os_name, arch, impls).parse() for arch in ARCHES}
         except RecursionError as exc:
             raise CondError("condition nested too deeply") from exc
-        if len(vals) > 1:
+        if len(vals) > 1 and not any_arch:
             raise CondError("condition differs by architecture")
-        if vals == {True}:
+        if True in vals:
             result.add(os_name)
     return frozenset(result)
 
@@ -357,7 +362,7 @@ def condition_oses_any_flags(cond: str) -> frozenset[str]:
     for values in itertools.product((False, True), repeat=len(names) + len(impl_args)):
         flags = dict(zip(names, values[: len(names)], strict=True))
         impls = dict(zip(impl_args, values[len(names) :], strict=True))
-        result |= condition_oses(cond, flags, impls)
+        result |= condition_oses(cond, flags, impls, any_arch=True)
     return frozenset(result)
 
 
