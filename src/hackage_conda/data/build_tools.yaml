@@ -1,0 +1,6 @@
+# Haskell build tool (build-tool-depends package, or legacy build-tools name) -> conda-forge package.
+# A null value marks a tool that needs no package (it ships with ghc).
+# Unlisted tools become a haskell-<name> build dependency with a "TODO: verify build tool" comment.
+alex: alex
+happy: happy
+hsc2hs: null

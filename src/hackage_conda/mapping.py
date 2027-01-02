@@ -19,6 +19,12 @@ def load_boot_packages() -> set[str]:
     return names
 
 
+def load_build_tools() -> dict[str, str | None]:
+    """Lower-cased build tool name -> conda package (None for tools that ship with ghc)."""
+    data = yaml.safe_load((DATA_DIR / "build_tools.yaml").read_text(encoding="utf-8"))
+    return {str(k).lower(): v for k, v in data.items()}
+
+
 def load_c_libs() -> dict[str, str | None]:
     """C library name -> conda package (None for system libraries)."""
     data = yaml.safe_load((DATA_DIR / "c_libs.yaml").read_text(encoding="utf-8"))

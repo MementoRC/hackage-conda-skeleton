@@ -86,6 +86,7 @@ class CabalInfo:
     homepage: str = ""
     repository: str = ""
     deps: list[Dep] = field(default_factory=list)
+    build_tools: list[Dep] = field(default_factory=list)
     pkgconfig: list[str] = field(default_factory=list)
     extra_libraries: list[str] = field(default_factory=list)
     exposed_modules: list[str] = field(default_factory=list)
@@ -287,8 +288,32 @@ def _cond(conds: tuple[str, ...]) -> str | None:
     return conds[0] if conds else None
 
 
+_CABAL_VERSION_RE = re.compile(r"\d+(?:\.\d+)*")
+# From cabal-version 3.4 a bare `build-depends: foo` always names the external package
+_BARE_EXTERNAL_FROM = (3, 4)
+
+
+def _cabal_version(value: str) -> tuple[int, ...]:
+    """First version number of the cabal-version field; () (pre-3.4 rules) when absent."""
+    m = _CABAL_VERSION_RE.search(value)
+    return tuple(int(x) for x in m.group(0).split(".")) if m else ()
+
+
+def _add_dep(found: dict[str, Dep], name: str, constraint: str, cond: str | None) -> None:
+    """Record a dependency, widening the condition of an earlier occurrence."""
+    if name not in found:
+        found[name] = Dep(name, constraint, cond)
+    elif cond is None:
+        found[name].condition = None
+    elif found[name].condition is not None and found[name].condition != cond:
+        found[name].condition = f"({found[name].condition}) || ({cond})"
+
+
 def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[Dep]:
-    """Dependencies, leaving out the package itself and bare references to its sublibraries."""
+    """Dependencies, leaving out the package itself and bare references to its sublibraries.
+
+    `local` holds the names a bare dependency refers to internally; empty from cabal-version 3.4.
+    """
     found: dict[str, Dep] = {}
     for key, value, conds in entries:
         if key != "build-depends":
@@ -300,18 +325,40 @@ def _parse_deps(entries, self_name: str, local: Collection[str] = ()) -> list[De
             name = m.group(1)
             if m.group(2) is None and name in local:
                 continue
-            cond = _cond(conds)
-            if name not in found:
-                found[name] = Dep(name, m.group(3).strip(), cond)
-            elif cond is None:
-                found[name].condition = None
-            elif found[name].condition is not None and found[name].condition != cond:
-                found[name].condition = f"({found[name].condition}) || ({cond})"
+            _add_dep(found, name, m.group(3).strip(), _cond(conds))
     return list(found.values())
 
 
-def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
-    """Sublibrary names referenced by build-depends as `<self>:<sub>` or a bare `<sub>`."""
+def _parse_tools(entries, self_name: str, local_exes: Collection[str] = ()) -> list[Dep]:
+    """Build tools from `build-tool-depends` (`pkg:exe range`) and legacy `build-tools`.
+
+    A tool of this package itself (`self:exe`, or a bare name of one of its executables) is
+    skipped. Dep.name is the tool's package (legacy bare names are the tool name).
+    """
+    found: dict[str, Dep] = {}
+    for key, value, conds in entries:
+        if key not in ("build-tool-depends", "build-tools"):
+            continue
+        for item in _split_commas(value):
+            m = _DEP_RE.match(item)
+            if not m or m.group(1) == self_name:
+                continue
+            name = m.group(1)
+            if m.group(2) is None and name in local_exes:
+                continue
+            _add_dep(found, name, m.group(3).strip(), _cond(conds))
+    return list(found.values())
+
+
+def _sublib_refs(
+    entries, self_name: str, known: set[str], bare_known: set[str] | None = None
+) -> set[str]:
+    """Sublibrary names referenced by build-depends as `<self>:<sub>` or a bare `<sub>`.
+
+    `bare_known` are the names a bare `<sub>` resolves to (default `known`; empty from
+    cabal-version 3.4, where a bare name is always the external package).
+    """
+    bare = known if bare_known is None else bare_known
     refs: set[str] = set()
     for key, value, _ in entries:
         if key != "build-depends":
@@ -322,7 +369,7 @@ def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
                 continue
             pkg, qual = m.group(1), m.group(2)
             if qual is None:
-                if pkg in known:
+                if pkg in bare:
                     refs.add(pkg)
             elif pkg == self_name:
                 names = qual.strip("{}").split(",") if qual.startswith("{") else [qual]
@@ -330,21 +377,24 @@ def _sublib_refs(entries, self_name: str, known: set[str]) -> set[str]:
     return refs
 
 
-def _used_sublibs(root_entries, subs: dict[str, list], self_name: str) -> set[str]:
+def _used_sublibs(
+    root_entries, subs: dict[str, list], self_name: str, bare_internal: bool = True
+) -> set[str]:
     """Sublibraries reachable from the root components' build-depends.
 
     Public sublibraries not used by any buildable component are stripped by design (recipes
     ship only what the package's own components need).
     """
     known = set(subs)
+    bare = known if bare_internal else set()
     used: set[str] = set()
-    todo = _sublib_refs(root_entries, self_name, known)
+    todo = _sublib_refs(root_entries, self_name, known, bare)
     while todo:
         name = todo.pop()
         if name in used:
             continue
         used.add(name)
-        todo |= _sublib_refs(subs[name], self_name, known) - used
+        todo |= _sublib_refs(subs[name], self_name, known, bare) - used
     return used
 
 
@@ -404,6 +454,7 @@ class _Parts:
     c_libs: dict
     overridden: frozenset[str]
     prune: bool = True
+    bare_internal: bool = True  # cabal-version < 3.4: a bare build-depends name may be a sublib
 
 
 @dataclass
@@ -438,7 +489,9 @@ def _settle(parts: _Parts, base: dict[str, bool]) -> _Settled:
     live_subs = {n: e for n, e in parts.sublibs.items() if keep(e)}
     live_others = {k: e for k, e in parts.others.items() if keep(e)}
     roots = parts.library + [x for e in live_others.values() for x in e]
-    used = _used_sublibs(roots, live_subs, parts.name) | parts.unsafe  # never strip an unsafe name
+    used = _used_sublibs(roots, live_subs, parts.name, parts.bare_internal) | parts.unsafe
+    if not parts.prune:
+        used |= set(live_subs)  # patches in play: strip nothing, so every sublibrary's deps count
     vals = dict(base)
     retained = [parts.library, *live_others.values(), *(live_subs.get(n, []) for n in used)]
     if parts.rule_active and _any_mapped_c_lib(retained, parts.c_libs):
@@ -638,6 +691,7 @@ def parse_cabal(
     foreign: list[list] = []
     other_names: list[str] = []
     foreign_names: list[str] = []
+    exe_names: set[str] = set()
     unsafe: set[str] = set()  # names we refuse to embed in the generated build script
     info = CabalInfo()
     _check_no_braces(text)
@@ -665,6 +719,7 @@ def parse_cabal(
         elif kind == "executable" and len(words) > 1:
             executables.append(_entries(body))
             other_names.append(f"executable {words[1]}")
+            exe_names.add(_unquote(words[1]))
         elif kind == "foreign-library" and len(words) > 1:
             foreign.append(_entries(body))
             foreign_names.append(f"foreign-library {words[1]}")
@@ -728,6 +783,7 @@ def parse_cabal(
         c_libs=c_libs or {},
         overridden=frozenset(overrides),
         prune=prune,
+        bare_internal=_cabal_version(one("cabal-version")) < _BARE_EXTERNAL_FROM,
     )
     if prune:  # patches may rewrite bounds, so their presence (prune=False) skips the check
         _flip_boot_impossible_flags(info, overrides, comps)
@@ -749,12 +805,14 @@ def parse_cabal(
     extra_roots = [x for e in settled.live_others.values() for x in e]
     roots = entries + extra_roots
     used = settled.used
+    bare_local = sublibs if comps.bare_internal else {}
     for n, e in sub_entries.items():
-        info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, sublibs), n in used))
+        info.sublibraries.append(Sublibrary(n, _parse_deps(e, info.name, bare_local), n in used))
     # deps of used sublibraries are recipe deps; unused ones are stripped at build time
     used_entries = [x for n in sub_entries if n in used for x in sub_entries[n]]
     # executables and foreign libraries are built too, so their deps and native metadata count
-    info.deps = _parse_deps(roots + used_entries, info.name, sublibs)
+    info.deps = _parse_deps(roots + used_entries, info.name, bare_local)
+    info.build_tools = _parse_tools(roots + used_entries, info.name, exe_names)
     pc: list[str] = []
     libs: list[str] = []
     mods: list[tuple[str, str | None]] = []

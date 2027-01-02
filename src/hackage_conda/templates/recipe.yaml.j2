@@ -64,6 +64,18 @@ requirements:
     - ${{ compiler('c') }}
     - ${{ stdlib('c') }}
     - ghc ==${{ ghc_version }}
+{% for t in tool_todos %}
+    # <<t>>
+{% endfor %}
+{% for t in build_tools %}
+{% if t.sel %}
+    - if: <<t.sel>>
+      then:
+        - <<t.name>>
+{% else %}
+    - <<t.name>>
+{% endif %}
+{% endfor %}
 {% if pkgconf %}
     - pkgconf
 {% endif %}

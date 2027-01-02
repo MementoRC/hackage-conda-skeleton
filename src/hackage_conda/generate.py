@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import re
@@ -124,6 +123,46 @@ def _possible_anywhere(dep: Dep) -> bool:
     return _oses_any_flags(dep) != frozenset()
 
 
+def build_tool_deps(
+    info: CabalInfo,
+    ov: dict,
+    boot: set[str],
+    flag_vals: dict[str, bool],
+    tools: dict[str, str | None] | None = None,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Build requirements for the package's build tools, as ({name, sel, guard}, todo comments).
+
+    Tools map through data/build_tools.yaml (None: ships with ghc, nothing emitted). Unmapped
+    tools become `haskell-<name>` (the library convention) plus a TODO to verify it. Selector
+    and condition handling mirror the haskell deps.
+    """
+    tools = mapping.load_build_tools() if tools is None else tools
+    patched = bool(ov.get("patches"))
+    drop = {d.lower() for d in ov.get("drop_deps", [])}
+    out: list[dict[str, str]] = []
+    todos: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for t in info.build_tools:
+        key = t.name.lower()
+        if key in boot or key in drop or (key in tools and tools[key] is None):
+            continue
+        oses = _oses_any_flags(t) if patched else dep_oses(t, flag_vals)
+        if oses == frozenset():
+            continue
+        conda = tools.get(key) or f"haskell-{key}"
+        selector = ""
+        if oses is None:
+            todos.append(f"TODO: conditional build tool {t.name} (if {t.condition}); check it")
+        elif oses != frozenset(OSES):
+            selector = os_selector(oses)
+        if key not in tools:
+            todos.append(f"TODO: verify build tool {t.name} is packaged as {conda}")
+        if (conda, selector) not in seen:
+            seen.add((conda, selector))
+            out.append({"name": conda, "sel": selector, "guard": sel_guard(selector)})
+    return out, todos
+
+
 _FLAG_OPTION_RE = re.compile(r"(?:--flags=|-f)(.*)", re.DOTALL)
 _FLAG_TOKEN_RE = re.compile(r"([+-]?)([A-Za-z0-9_][A-Za-z0-9_-]*)")
 _HTTP_GITHUB_RE = re.compile(r"^http://((?:www\.)?github\.com)")
@@ -208,13 +247,18 @@ def dir_still_referenced(info: CabalInfo, d: str, flags: dict[str, bool]) -> boo
     """True if an active component may still use a path under vendored dir `d`.
 
     Over-keeping is safe: only a reference whose condition is false on every platform with the
-    resolved flags is ignored; unevaluable conditions and globs count as references.
+    resolved flags is ignored; unevaluable conditions count as references. The first path
+    component is compared literally (no regex or glob interpretation) and case-folded, since
+    osx and non-unix filesystems are case-insensitive. A glob-looking first component may
+    match any directory, so it counts as a reference.
     """
+    folded = d.casefold()
     for path, cond in info.source_refs:
         p = path.strip("\"'")
         while p.startswith("./"):
             p = p[2:]
-        if not p or not fnmatch.fnmatchcase(d, p.split("/", 1)[0]):
+        first = p.split("/", 1)[0].casefold()
+        if not first or not (first == folded or any(c in first for c in "*?[{")):
             continue
         if cond is not None:
             try:
@@ -416,6 +460,7 @@ def render_package(
     boot_used = sorted({d.name for d in info.deps if d.name.lower() in boot}, key=str.lower)
     c_deps, unknown_c = _map_c_libs(info, c_libs)
     todo_comments += [f"TODO: map C dep {x}" for x in unknown_c]
+    build_tools, tool_todos = build_tool_deps(info, ov, boot, flag_vals)
     boot_comment = ""
     if boot_used and not c_deps and not unknown_c:
         verb = "is a ghc boot package" if len(boot_used) == 1 else "are ghc boot packages"
@@ -450,6 +495,8 @@ def render_package(
         "patches": ov.get("patches", []),
         "skip_non_unix": bool(ov.get("skip_non_unix", False)),
         "hs_deps": hs_deps,
+        "build_tools": build_tools,
+        "tool_todos": tool_todos,
         "c_deps": c_deps,
         "extra_host": ov.get("extra_host", []),
         "extra_run": ov.get("extra_run", []),
@@ -464,7 +511,7 @@ def render_package(
         "unused_sublibs": [
             {"name": s.name, "needs": ", ".join(d.name for d in s.deps) or "nothing"}
             for s in info.sublibraries
-            if not s.used
+            if not s.used and not patched  # patches may need any sublibrary: strip none
         ],
         "pre_build": ov.get("pre_build", "").rstrip("\n") or auto_pre_build,
         "test_file": test_file,
